@@ -1,0 +1,43 @@
+name: PR Checklist
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+concurrency:
+  group: pr-checklist-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checklist:
+    name: PR 描述勾选项与改动范围一致
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check PR body
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          if git cat-file -e "$BASE_REF:scripts/workflow/check-pr-body.sh" 2>/dev/null; then
+            tmp="$(mktemp -d)"
+            trap 'rm -rf "$tmp"' EXIT
+            mkdir -p "$tmp/.workflow"
+            git show "$BASE_REF:scripts/workflow/lib.sh" > "$tmp/lib.sh"
+            git show "$BASE_REF:scripts/workflow/risk.sh" > "$tmp/risk.sh"
+            git show "$BASE_REF:scripts/workflow/check-pr-body.sh" > "$tmp/check-pr-body.sh"
+            git cat-file -e "$BASE_REF:.workflow/risk-paths.txt" 2>/dev/null && git show "$BASE_REF:.workflow/risk-paths.txt" > "$tmp/.workflow/risk-paths.txt"
+            git cat-file -e "$BASE_REF:.workflow/pr-checks.conf" 2>/dev/null && git show "$BASE_REF:.workflow/pr-checks.conf" > "$tmp/.workflow/pr-checks.conf"
+            chmod +x "$tmp/"*.sh
+            sed -i.bak "s#scripts/workflow/lib\.sh#$tmp/lib.sh#g; s#scripts/workflow/risk\.sh#$tmp/risk.sh#g" "$tmp/risk.sh" "$tmp/check-pr-body.sh"
+            WORKFLOW_DIR="$tmp/.workflow" bash "$tmp/check-pr-body.sh"
+          else
+            bash scripts/workflow/check-pr-body.sh
+          fi

@@ -1,0 +1,52 @@
+--- a/ponytail-help/SKILL.md
++++ b/ponytail-help/SKILL.md
+@@ -32,8 +32,7 @@
+ | **ponytail-task-to-pr** | `/ponytail-task-to-pr` | A task in, a reviewed GitHub PR out: code, PR, then review rounds until nothing is left. Runs only when you call it. |
+ | **ponytail-help** | `/ponytail-help` | This card. |
+ 
+-In Codex CLI and the IDE extension, invoke skills with `$ponytail:ponytail`,
+-`$ponytail:ponytail-review`, or `$ponytail:ponytail-help`. Claude Code and OpenCode use the
++For a standalone Codex skills install, select the skill by name in the skill picker or use `$ponytail`, `$ponytail-review`, or `$ponytail-help` where supported. If installed as a Codex plugin, use its namespaced skill names. Claude Code and OpenCode use the
+ slash-command forms above (OpenCode ships them all as slash commands).
+ 
+ ## Deactivate
+--- a/ponytail-audit/SKILL.md
++++ b/ponytail-audit/SKILL.md
+@@ -3,7 +3,7 @@
+ description: >
+   Quality audit of a whole repo: bugs, security holes, what breaks under real
+   load, risky code without tests, slow paths, and what to delete, merge or
+-  split. Ranked, each finding explained in plain English. One-shot report,
++  split. Ranked, each finding explained in plain language. One-shot report,
+   changes nothing. Use for "audit this codebase", "review the whole repo",
+   "find bloat", "what can I delete", /ponytail-audit.
+ ---
+@@ -68,7 +68,7 @@
+ 
+ ## 4. Output
+ 
+-Very simple English: short sentences, everyday words. Explain a technical
++Use the user's language and favor short sentences and everyday words. Explain a technical
+ term the first time you use it. The reader may never have seen this code.
+ 
+ Start with `What this repo does:` in two or three sentences, and the load
+--- a/ponytail-review/SKILL.md
++++ b/ponytail-review/SKILL.md
+@@ -4,7 +4,7 @@
+   Quality review of a change: is the logic right, is it safe, does it hold
+   under real load, is risky code tested, is it fast enough, and is every line
+   needed. Reads the connected code, not only the diff. Each finding is
+-  explained in plain English. Use for "review this", "code review", "review
++  explained in plain language. Use for "review this", "code review", "review
+   the last commit", "review my PR", "is this over-engineered", /ponytail-review.
+ ---
+ 
+@@ -68,7 +68,7 @@
+ 
+ ## 4. Output
+ 
+-Very simple English: short sentences, everyday words. Explain a technical
++Use the user's language and favor short sentences and everyday words. Explain a technical
+ term the first time you use it. The reader may never have seen this code.
+ 
+ Start with `What this change does:` in two or three sentences.

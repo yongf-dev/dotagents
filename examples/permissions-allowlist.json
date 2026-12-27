@@ -1,0 +1,48 @@
+{
+  "_comment": "Optional read-only & local test pre-authorization allowlist snippets. Merge manually into your local settings.json if you want fewer confirmation prompts across machines.",
+  "antigravity_settings_json": {
+    "target": "~/.gemini/antigravity-cli/settings.json",
+    "permissions": {
+      "allow": [
+        "command(ls)",
+        "command(head)",
+        "command(tail)",
+        "command(wc)",
+        "command(cat)",
+        "command(find)",
+        "command(rg)",
+        "command(grep)",
+        "command(git status)",
+        "command(git branch)",
+        "command(regex:^git (diff|log|show|fetch|rev-parse|ls-files|blame|worktree list)( |$))",
+        "command(make verify)",
+        "command(make verify-full)",
+        "command(make risk)",
+        "command(npm test)",
+        "command(npm run lint)",
+        "command(npm run typecheck)",
+        "command(uv run pytest)"
+      ]
+    }
+  },
+  "claude_code_settings_json": {
+    "target": "~/.claude/settings.json",
+    "permissions": {
+      "allow": [
+        "Bash(git status:*)",
+        "Bash(git diff:*)",
+        "Bash(git log:*)",
+        "Bash(git show:*)",
+        "Bash(git branch:*)",
+        "Bash(git worktree list:*)",
+        "Bash(make verify:*)",
+        "Bash(make verify-full:*)",
+        "Bash(make risk:*)",
+        "Bash(npm test:*)",
+        "Bash(npm run lint:*)",
+        "Bash(npm run typecheck:*)",
+        "Bash(uv run pytest:*)"
+      ]
+    }
+  }
+}

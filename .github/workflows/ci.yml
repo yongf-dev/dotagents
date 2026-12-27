@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check CORE block sync & shell/JS syntax
+        run: |
+          bash scripts/sync-core.sh --check
+          bash -n install.sh codex/install-locked-skills.sh scripts/init-workflow.sh scripts/sync-core.sh \
+            hooks/post-commit hooks/_forward_local hooks/optional/codegraph-prompt-filter.sh \
+            templates/workflow/scripts/workflow/*.sh tests/test_*.sh
+          node --check skills/ui-layout-audit/scripts/audit_layout.mjs
+          ./install.sh --dry-run
+          python3 scripts/skill-archive.py --skills-dir /tmp/nonexistent-skills
+      - name: Run all 4 workflow & hook test suites
+        run: |
+          bash tests/test_workflow_gates.sh
+          bash tests/test_post_commit_hook.sh
+          bash tests/test_task_worktree.sh
+          bash tests/test_record_metrics.sh

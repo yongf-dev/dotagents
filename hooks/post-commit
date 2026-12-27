@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# 全局 Git post-commit 记忆提醒钩子（兼容链式调用仓库本地 post-commit，防直接与间接递归）
+set -uo pipefail
+
+if [ "${MULTI_CLI_POST_COMMIT_ACTIVE:-0}" = "1" ]; then
+  exit 0
+fi
+export MULTI_CLI_POST_COMMIT_ACTIVE=1
+
+self_hook="${BASH_SOURCE[0]:-$0}"
+local_rc=0
+
+# 1. 优先链式调用当前仓库自带的本地 post-commit（兼容普通仓与 git worktree，-ef + 环境变量双保险防递归）
+git_dir="${GIT_DIR:-$(git rev-parse --git-dir 2>/dev/null || true)}"
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+
+local_hook=""
+for dir_cand in "$git_dir" "$common_dir"; do
+  [ -n "$dir_cand" ] || continue
+  cand_hook="${dir_cand}/hooks/post-commit"
+  if [ -f "$cand_hook" ] && [ -x "$cand_hook" ] && [ ! "$cand_hook" -ef "$self_hook" ]; then
+    local_hook="$cand_hook"
+    break
+  fi
+done
+
+if [ -n "$local_hook" ]; then
+  "$local_hook" "$@"
+  local_rc=$?
+fi
+
+# 2. 轻量检查当前仓库根目录 .ai-memory.md 是否在近 20 分钟（1200 秒）内更新过
+# 注意：必须先试 GNU stat (-c %Y)，再回退 macOS BSD stat (-f %m)，因 GNU stat -f 表示 --file-system 会向 stdout 输出干扰文本
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$repo_root" ]; then
+  mem_file="${repo_root}/.ai-memory.md"
+  need_remind=1
+  if [ -f "$mem_file" ]; then
+    mtime="$(stat -L -c %Y "$mem_file" 2>/dev/null || stat -L -f %m "$mem_file" 2>/dev/null || echo 0)"
+    now="$(date +%s)"
+    if [[ "$mtime" =~ ^[0-9]+$ ]] && [ "$mtime" -gt 0 ]; then
+      age=$((now - mtime))
+      if [ "$age" -ge -60 ] && [ "$age" -le 1200 ]; then
+        need_remind=0
+      fi
+    fi
+  fi
+
+  if [ "$need_remind" -eq 1 ]; then
+    if [ "${GATES_LANG:-en}" = "zh" ]; then
+      printf '%s\n' '[AI-MEMORY CHECK] 本次提交未更新 .ai-memory.md。若本轮含新拍板的业务口径 [DECISION] 或多轮排查的反直觉根因 [BUG]，请立即补记 1 行；常规改动无需处理。'
+    else
+      printf '%s\n' '[AI-MEMORY CHECK] .ai-memory.md was not updated in this commit. If this turn introduced a [DECISION] or counter-intuitive [BUG], add 1 line now; ignore for routine changes.'
+    fi
+  fi
+fi
+
+exit "$local_rc"

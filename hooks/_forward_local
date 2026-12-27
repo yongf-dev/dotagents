@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# 全局 core.hooksPath 通用本地钩子透传器：
+# 当未设本地 core.hooksPath 的普通仓库触发标准钩子（pre-commit / pre-push / commit-msg / post-checkout / post-merge）时，
+# 自动查找并 exec 透传该仓库自带的 $GIT_DIR/hooks/<hook> 或 $GIT_COMMON_DIR/hooks/<hook>（完整保留 stdin、参数与退出码）。
+set -uo pipefail
+
+self_hook="${BASH_SOURCE[0]:-$0}"
+hook_name="$(basename "$0")"
+if [ -z "$hook_name" ] || [ "$hook_name" = "_forward_local" ]; then
+  exit 0
+fi
+
+guard_key="$(printf '%s' "$hook_name" | tr -c 'A-Za-z0-9_' '_')"
+guard_var="MULTI_CLI_FWD_${guard_key}"
+if [ "${!guard_var:-0}" = "1" ]; then
+  exit 0
+fi
+export "${guard_var}=1"
+
+# 注意重定向 </dev/null，严禁提前消耗 Git 通过 stdin 传给 pre-push 等钩子的数据流
+git_dir="${GIT_DIR:-$(git rev-parse --git-dir </dev/null 2>/dev/null || true)}"
+common_dir="$(git rev-parse --git-common-dir </dev/null 2>/dev/null || true)"
+
+for dir_cand in "$git_dir" "$common_dir"; do
+  [ -n "$dir_cand" ] || continue
+  cand_hook="${dir_cand}/hooks/${hook_name}"
+  if [ -f "$cand_hook" ] && [ -x "$cand_hook" ] && [ ! "$cand_hook" -ef "$self_hook" ]; then
+    exec "$cand_hook" "$@"
+  fi
+done
+
+exit 0

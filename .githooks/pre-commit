@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Block commits if agy/AGENTS.md, CLAUDE.md, or codex/AGENTS.md drifted from core.md
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+bash scripts/sync-core.sh --check
