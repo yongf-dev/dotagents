@@ -1,0 +1,10 @@
+# High-risk path patterns
+^\.github/
+^\.githooks/
+^scripts/workflow/
+^\.workflow/
+^Makefile$
+^AGENTS\.md$
+^src/wallet\.py$
+^src/locks\.py$
+^src/schema\.sql$

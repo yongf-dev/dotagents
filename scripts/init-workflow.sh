@@ -18,14 +18,23 @@ backup_dir=".workflow/backups/$stamp"
 [ -e "$repo/.git" ] || { echo "❌ $(msg "$repo is not a Git repository" "$repo 不是 Git 仓库")" >&2; exit 1; }
 cd "$repo"
 
+is_git_clean_tracked() {
+  local f="$1"
+  git rev-parse --verify HEAD >/dev/null 2>&1 \
+    && git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 \
+    && git diff --quiet -- "$f" 2>/dev/null \
+    && git diff --cached --quiet -- "$f" 2>/dev/null
+}
+
 backup_if_diff() {
   local src="$1" dest="$2"
-  [ "$mode" != "--sync" ] || return 0
-  if [ -e "$dest" ] && ! cmp -s "$src" "$dest"; then
-    mkdir -p "$backup_dir/$(dirname "$dest")"
-    cp -p "$dest" "$backup_dir/$dest"
-    echo "📦 $(msg "Backed up existing $dest -> $backup_dir/$dest" "已备份原有 $dest -> $backup_dir/$dest")"
+  [ -e "$dest" ] && ! cmp -s "$src" "$dest" || return 0
+  if [ "$mode" = "--sync" ] && is_git_clean_tracked "$dest"; then
+    return 0
   fi
+  mkdir -p "$backup_dir/$(dirname "$dest")"
+  cp -p "$dest" "$backup_dir/$dest"
+  echo "📦 $(msg "Backed up existing $dest -> $backup_dir/$dest" "已备份原有 $dest -> $backup_dir/$dest")"
 }
 
 # 1. Sync shared gate scripts & PR checklist workflow (single source of truth: templates/workflow/)
@@ -117,11 +126,71 @@ if [ ! -f .github/dependabot.yml ]; then
   bash scripts/workflow/gen-dependabot.sh "$PWD"
 fi
 
-# 4. Wire pre-push & pre-commit hooks (respect .husky, chain-forward any legacy .git/hooks/*, backup before overwriting)
-if [ -d .husky ]; then
+# 4. Wire pre-push & pre-commit hooks (respect .husky & custom core.hooksPath, chain existing hooks, backup before overwriting)
+existing_hp="$(git config --local --get core.hooksPath || true)"
+use_husky=0
+hooks_dir=".githooks"
+keep_custom_hp=0
+ext_hooks_dir=""
+
+if { [ -z "$existing_hp" ] && [ -d .husky ]; } \
+  || [[ "$existing_hp" == .husky || "$existing_hp" == .husky/* || "$existing_hp" == ./.husky || "$existing_hp" == ./.husky/* || "$existing_hp" == */.husky || "$existing_hp" == */.husky/_ ]]; then
+  use_husky=1
+elif [ -n "$existing_hp" ]; then
+  expanded_hp="${existing_hp/#\~/$HOME}"
+  expanded_hp="${expanded_hp%/}"
+  pwd_phys="$(pwd -P)"
+  hp_phys=""
+  [ -d "$expanded_hp" ] && hp_phys="$(cd "$expanded_hp" 2>/dev/null && pwd -P || true)"
+  if [ -n "$hp_phys" ] && [[ "$hp_phys" == "$pwd_phys/"* ]]; then
+    hooks_dir="${hp_phys#"$pwd_phys"/}"
+    [ "$hooks_dir" != ".githooks" ] && keep_custom_hp=1
+  else
+    case "$expanded_hp" in
+      "$PWD"/*)
+        hooks_dir="${expanded_hp#"$PWD"/}"
+        [ "$hooks_dir" != ".githooks" ] && keep_custom_hp=1
+        ;;
+      /*|*..*)
+        ext_hooks_dir="$expanded_hp"
+        hooks_dir=".githooks"
+        ;;
+      *)
+        hooks_dir="${expanded_hp#./}"
+        [ "$hooks_dir" != ".githooks" ] && keep_custom_hp=1
+        ;;
+    esac
+  fi
+fi
+
+pick_local_dest() {
+  local base="$1.local" candidate="$1.local" n=1
+  if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
+    printf '%s' "$candidate"
+    return 0
+  fi
+  candidate="${base}.${stamp}"
+  while [ -e "$candidate" ] || [ -L "$candidate" ]; do
+    candidate="${base}.${stamp}.${n}"
+    n=$((n + 1))
+  done
+  printf '%s' "$candidate"
+}
+
+make_legacy_tpl() {
+  awk '
+    /^# workflow-pre-(commit|push)-gate$/ { next }
+    /^for local_h in / { skip=1; next }
+    skip && /^done$/ { skip=0; next }
+    !skip { print }
+  ' "$1" > "$2"
+}
+
+if [ "$use_husky" = 1 ]; then
   if [ ! -f .husky/pre-push ]; then
     cat > .husky/pre-push <<'EOF'
 #!/usr/bin/env sh
+# workflow-pre-push-gate
 . "$(dirname -- "$0")/_/husky.sh"
 exec bash scripts/workflow/pre-push.sh "$@"
 EOF
@@ -130,28 +199,35 @@ EOF
   elif ! grep -qF "scripts/workflow/pre-push.sh" .husky/pre-push; then
     mkdir -p "$backup_dir/.husky"
     cp -p .husky/pre-push "$backup_dir/.husky/pre-push"
-    mv .husky/pre-push .husky/pre-push.local
-    chmod +x .husky/pre-push.local
+    husky_local="$(pick_local_dest ".husky/pre-push")"
+    mv .husky/pre-push "$husky_local"
+    chmod +x "$husky_local"
     cat > .husky/pre-push <<'EOF'
 #!/usr/bin/env bash
+# workflow-pre-push-gate
 set -euo pipefail
 stdin_tmp="$(mktemp)"
 trap 'rm -f "$stdin_tmp"' EXIT
 cat > "$stdin_tmp"
-if [ -x "$(dirname -- "$0")/pre-push.local" ]; then
-  "$(dirname -- "$0")/pre-push.local" "$@" < "$stdin_tmp"
-fi
+for local_h in "$(dirname -- "$0")"/pre-push.local "$(dirname -- "$0")"/pre-push.local.*; do
+  [ -x "$local_h" ] && "$local_h" "$@" < "$stdin_tmp"
+done
 bash scripts/workflow/pre-push.sh "$@" < "$stdin_tmp"
 EOF
     chmod +x .husky/pre-push
-    echo "✓ $(msg "Wrapped existing .husky/pre-push -> .husky/pre-push.local with stdin forwarding (backup in $backup_dir/.husky/pre-push)" "已将现有 .husky/pre-push 迁为 pre-push.local 子进程双路透传（备份于 $backup_dir/.husky/pre-push）")"
+    echo "✓ $(msg "Wrapped existing .husky/pre-push -> ${husky_local} with stdin forwarding (backup in $backup_dir/.husky/pre-push)" "已将现有 .husky/pre-push 迁为 ${husky_local} 子进程双路透传（备份于 $backup_dir/.husky/pre-push）")"
   fi
 else
-  mkdir -p .githooks
-  if [ ! -f .githooks/pre-commit ]; then
-    cat > .githooks/pre-commit <<'EOF'
+  mkdir -p "$hooks_dir"
+  new_pre_commit="$(mktemp)"
+  legacy_pre_commit="$(mktemp)"
+  cat > "$new_pre_commit" <<'EOF'
 #!/usr/bin/env bash
+# workflow-pre-commit-gate
 set -euo pipefail
+for local_h in "$(dirname -- "$0")"/pre-commit.local "$(dirname -- "$0")"/pre-commit.local.*; do
+  [ -x "$local_h" ] && "$local_h" "$@"
+done
 common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
 local_hook="${common_dir:+$common_dir/hooks/pre-commit}"
 if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ ! "$local_hook" -ef "$0" ]; then
@@ -191,17 +267,51 @@ done
 
 [ "$fail" = 0 ] || exit 1
 EOF
-    chmod +x .githooks/pre-commit
-    echo "✓ $(msg "Added .githooks/pre-commit (chains .git/hooks/pre-commit if present)" "新增 .githooks/pre-commit（自动透传原有 .git/hooks/pre-commit）")"
+  make_legacy_tpl "$new_pre_commit" "$legacy_pre_commit"
+
+  keep_user_pc=0
+  if [ -f "$hooks_dir/pre-commit" ] \
+    && ! cmp -s "$hooks_dir/pre-commit" "$new_pre_commit" \
+    && ! cmp -s "$hooks_dir/pre-commit" "$legacy_pre_commit"; then
+    if grep -qxF "# workflow-pre-commit-gate" "$hooks_dir/pre-commit" \
+      || { grep -qF 'AGENTS.md:150' "$hooks_dir/pre-commit" && grep -qF '.codegraph|\.review' "$hooks_dir/pre-commit"; }; then
+      keep_user_pc=1
+      echo "ℹ️ $(msg "Preserved customized $hooks_dir/pre-commit" "保留用户已定制的 $hooks_dir/pre-commit")"
+    else
+      mkdir -p "$backup_dir/$hooks_dir"
+      cp -p "$hooks_dir/pre-commit" "$backup_dir/$hooks_dir/pre-commit"
+      pc_local="$(pick_local_dest "$hooks_dir/pre-commit")"
+      mv "$hooks_dir/pre-commit" "$pc_local"
+      chmod +x "$pc_local"
+      echo "📦 $(msg "Backed up & chained existing $hooks_dir/pre-commit -> ${pc_local}" "已备份并串接原有 $hooks_dir/pre-commit -> ${pc_local}")"
+    fi
+  elif [ ! -f "$hooks_dir/pre-commit" ] && [ -n "$ext_hooks_dir" ] && [ -x "$ext_hooks_dir/pre-commit" ] && [ ! -e "$hooks_dir/pre-commit.local" ]; then
+    printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$ext_hooks_dir/pre-commit" > "$hooks_dir/pre-commit.local"
+    chmod +x "$hooks_dir/pre-commit.local"
   fi
 
+  if [ "$keep_user_pc" = 0 ] && { [ ! -f "$hooks_dir/pre-commit" ] || ! cmp -s "$new_pre_commit" "$hooks_dir/pre-commit"; }; then
+    backup_if_diff "$new_pre_commit" "$hooks_dir/pre-commit"
+    mv "$new_pre_commit" "$hooks_dir/pre-commit"
+    chmod +x "$hooks_dir/pre-commit"
+    echo "✓ $(msg "Configured $hooks_dir/pre-commit (chains pre-commit.local* & .git/hooks/pre-commit)" "写入 $hooks_dir/pre-commit（自动透传 pre-commit.local* 与 .git/hooks/pre-commit）")"
+  else
+    rm -f "$new_pre_commit"
+  fi
+  rm -f "$legacy_pre_commit"
+
   new_pre_push="$(mktemp)"
+  legacy_pre_push="$(mktemp)"
   cat > "$new_pre_push" <<'EOF'
 #!/usr/bin/env bash
+# workflow-pre-push-gate
 set -euo pipefail
 stdin_tmp="$(mktemp)"
 trap 'rm -f "$stdin_tmp"' EXIT
 cat > "$stdin_tmp"
+for local_h in "$(dirname -- "$0")"/pre-push.local "$(dirname -- "$0")"/pre-push.local.*; do
+  [ -x "$local_h" ] && "$local_h" "$@" < "$stdin_tmp"
+done
 common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
 local_hook="${common_dir:+$common_dir/hooks/pre-push}"
 if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ ! "$local_hook" -ef "$0" ]; then
@@ -209,11 +319,46 @@ if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ ! "$local_hook" -ef "$0" ];
 fi
 bash scripts/workflow/pre-push.sh "$@" < "$stdin_tmp"
 EOF
-  backup_if_diff "$new_pre_push" ".githooks/pre-push"
-  mv "$new_pre_push" .githooks/pre-push
-  chmod +x .githooks/pre-push
-  git config core.hooksPath .githooks
-  echo "✓ $(msg "Configured .githooks/pre-push (chains .git/hooks/pre-push) & enabled core.hooksPath=.githooks" "接入 .githooks/pre-push（自动透传原有 .git/hooks/pre-push）并启用 core.hooksPath=.githooks")"
+  make_legacy_tpl "$new_pre_push" "$legacy_pre_push"
+
+  keep_user_wrapped_pp=0
+  if [ -f "$hooks_dir/pre-push" ] \
+    && ! cmp -s "$hooks_dir/pre-push" "$new_pre_push" \
+    && ! cmp -s "$hooks_dir/pre-push" "$legacy_pre_push"; then
+    if grep -qF "scripts/workflow/pre-push.sh" "$hooks_dir/pre-push"; then
+      keep_user_wrapped_pp=1
+      echo "ℹ️ $(msg "Preserved customized $hooks_dir/pre-push (already invokes scripts/workflow/pre-push.sh)" "保留用户自定义的 $hooks_dir/pre-push（已包含 scripts/workflow/pre-push.sh 调用）")"
+    else
+      mkdir -p "$backup_dir/$hooks_dir"
+      cp -p "$hooks_dir/pre-push" "$backup_dir/$hooks_dir/pre-push"
+      pp_local="$(pick_local_dest "$hooks_dir/pre-push")"
+      mv "$hooks_dir/pre-push" "$pp_local"
+      chmod +x "$pp_local"
+      echo "📦 $(msg "Backed up & chained existing $hooks_dir/pre-push -> ${pp_local}" "已备份并串接原有 $hooks_dir/pre-push -> ${pp_local}")"
+    fi
+  elif [ ! -f "$hooks_dir/pre-push" ] && [ -n "$ext_hooks_dir" ] && [ -x "$ext_hooks_dir/pre-push" ] && [ ! -e "$hooks_dir/pre-push.local" ]; then
+    printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$ext_hooks_dir/pre-push" > "$hooks_dir/pre-push.local"
+    chmod +x "$hooks_dir/pre-push.local"
+  fi
+
+  if [ "$keep_user_wrapped_pp" = 0 ] && { [ ! -f "$hooks_dir/pre-push" ] || ! cmp -s "$new_pre_push" "$hooks_dir/pre-push"; }; then
+    backup_if_diff "$new_pre_push" "$hooks_dir/pre-push"
+    mv "$new_pre_push" "$hooks_dir/pre-push"
+    chmod +x "$hooks_dir/pre-push"
+  else
+    rm -f "$new_pre_push"
+  fi
+  rm -f "$legacy_pre_push"
+
+  if [ "$keep_custom_hp" = 1 ]; then
+    echo "✓ $(msg "Preserved custom core.hooksPath=$existing_hp & wired $hooks_dir/pre-push chaining" "保留原有自定义 core.hooksPath=$existing_hp 并接入 $hooks_dir/pre-push 串接门禁")"
+  else
+    if [ -n "$ext_hooks_dir" ]; then
+      echo "⚠️ $(msg "Previous external core.hooksPath ($existing_hp) lies outside repo; switched local core.hooksPath=.githooks and chained existing hooks" "原有外部 core.hooksPath ($existing_hp) 位于仓库外，已切换本仓 core.hooksPath=.githooks 并串接原钩子")"
+    fi
+    git config core.hooksPath .githooks
+    echo "✓ $(msg "Configured .githooks/pre-push (chains pre-push.local & .git/hooks/pre-push) & enabled core.hooksPath=.githooks" "接入 .githooks/pre-push（自动透传 pre-push.local 与 .git/hooks/pre-push）并启用 core.hooksPath=.githooks")"
+  fi
 fi
 link_post_commit_hook
 

@@ -1,0 +1,1 @@
+Enforce project AGENTS.md invariants on exact integer-cent refund caps (never exceed original paid amount), staff authorization (require_staff_role), retry idempotency, non-reentrant lock deadlock prevention, and rollback-safe schema migrations.

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   dependabot-auto-merge:
-    name: Dependabot 安全自动审批与合并
+    name: Dependabot Guarded Auto-Approve & Squash Merge
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     if: github.actor == 'dependabot[bot]'
     steps:
@@ -24,7 +24,7 @@ jobs:
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
-      - name: 安全校验并启用自动合并（仅消费元数据，绝不 checkout PR 代码）
+      - name: Validate guardrails & enable auto-merge (metadata-only, never checks out PR code)
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -35,61 +35,61 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 0. 显式拒绝 github-actions 生态自动合并（修改 .github/workflows 属高危域，须人工审核）
+          # 0. Explicitly reject github-actions ecosystem (modifying .github/workflows requires human review)
           case "$PACKAGE_ECOSYSTEM" in
             npm|pip|uv)
               ;;
             *)
-              echo "⏭️ 跳过自动合并：不支持自动合并的生态（${PACKAGE_ECOSYSTEM:-unknown}），仅允许应用依赖（npm/pip/uv）"
+              echo "⏭️ Skipping auto-merge: unsupported ecosystem (${PACKAGE_ECOSYSTEM:-unknown}); only app packages (npm/pip/uv) allowed"
               exit 0
               ;;
           esac
 
-          # 1. 仅允许 semver-minor 或 semver-patch，显式拒绝 semver-major 及其他类型
+          # 1. Allow only semver-minor or semver-patch; reject semver-major and unknown update types
           case "$UPDATE_TYPE" in
             version-update:semver-minor|version-update:semver-patch)
               ;;
             version-update:semver-major)
-              echo "⏭️ 跳过自动合并：拒绝大版本升级（$UPDATE_TYPE），需人工审核与测试"
+              echo "⏭️ Skipping auto-merge: major version update ($UPDATE_TYPE) requires human review"
               exit 0
               ;;
             *)
-              echo "⏭️ 跳过自动合并：不支持的更新类型（${UPDATE_TYPE:-unknown}），仅允许 semver-minor / semver-patch"
+              echo "⏭️ Skipping auto-merge: unsupported update-type (${UPDATE_TYPE:-unknown})"
               exit 0
               ;;
           esac
 
-          # 2. 依赖名清单不得为空，且逐项排除核心高危框架与数据库驱动包名（大小写不敏感）
+          # 2. Require non-empty dependency list & block core frameworks / database drivers (case-insensitive)
           TRIMMED_DEPS="$(printf '%s' "$DEPENDENCY_NAMES" | tr -d '[:space:],')"
           if [ -z "$TRIMMED_DEPS" ]; then
-            echo "⏭️ 跳过自动合并：依赖名清单为空，拒绝放行"
+            echo "⏭️ Skipping auto-merge: empty dependency-names list"
             exit 0
           fi
 
-          BLOCKLIST_REGEX="${{ vars.DEPENDABOT_BLOCKLIST_REGEX || '(^|[^a-z0-9])(react|next|vue|express|fastify|django|sqlalchemy|prisma|pg|psycopg|mongoose)([^a-z]|$)' }}"
+          BLOCKLIST_REGEX="${{ vars.DEPENDABOT_BLOCKLIST_REGEX || '(^|[^a-z0-9])(react|next|vue|express|fastify|koa|django|sqlalchemy|prisma|pg|psycopg|mongoose|mongodb)([^a-z]|$)' }}"
           while IFS= read -r dep; do
             dep="$(printf '%s' "$dep" | xargs)"
             [ -n "$dep" ] || continue
             if printf '%s\n' "$dep" | grep -iE "$BLOCKLIST_REGEX" >/dev/null; then
-              echo "⏭️ 跳过自动合并：命中核心高危包黑名单（$dep），需人工审核"
+              echo "⏭️ Skipping auto-merge: matched high-risk core package blocklist ($dep)"
               exit 0
             fi
           done < <(printf '%s\n' "$DEPENDENCY_NAMES" | tr ',' '\n')
 
-          # 3. 核验当前 HEAD 的 CI 检查已全部通过（无分支保护仓库下也绝不盲合）
-          echo "🔍 等待并核验当前 HEAD (${HEAD_SHA:0:8}) 的 CI 检查..."
+          # 3. Require passing CI checks on current HEAD SHA (never blind-merge on unprotected repos)
+          echo "🔍 Verifying CI checks on HEAD (${HEAD_SHA:0:8})..."
           if ! gh pr checks "$PR_URL" --required=false --watch --fail-fast; then
-            echo "⏭️ 跳过自动合并：CI 检查未通过或不可用"
+            echo "⏭️ Skipping auto-merge: CI checks failed or unavailable"
             exit 0
           fi
           check_count="$(gh pr view "$PR_URL" --json statusCheckRollup -q '.statusCheckRollup | length' 2>/dev/null || echo 0)"
           if [ "${check_count:-0}" -lt 1 ]; then
-            echo "⏭️ 跳过自动合并：未检测到任何 CI 检查记录，拒绝在无门禁保护下自动合并"
+            echo "⏭️ Skipping auto-merge: zero CI check-runs detected; refusing unguarded merge"
             exit 0
           fi
 
-          # 4. 满足全部安全护栏：审批与自动合并均绑定已校验 HEAD SHA（防审批前 HEAD 变更竞态）
-          echo "✓ 安全校验通过（eco=$PACKAGE_ECOSYSTEM, type=$UPDATE_TYPE, head=${HEAD_SHA:0:8}, deps=$DEPENDENCY_NAMES），批准并启用自动合并"
+          # 4. Bind both APPROVE review and squash auto-merge to verified HEAD_SHA (prevents TOCTOU race)
+          echo "✓ Guardrails passed (eco=$PACKAGE_ECOSYSTEM, type=$UPDATE_TYPE, head=${HEAD_SHA:0:8}, deps=$DEPENDENCY_NAMES); approving & enabling auto-merge"
           gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews" \
             -f event=APPROVE -f commit_id="$HEAD_SHA"
           gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"

@@ -1,0 +1,19 @@
+# Copy to .github/CODEOWNERS in target repositories and enable
+# "Require review from Code Owners" in GitHub Branch Protection / Rulesets.
+#
+# Why this matters:
+# GitHub's `pull_request` event executes workflow YAML files from the PR merge
+# ref. While `pr-checklist.yml` extracts `scripts/workflow/*.sh` and `.workflow/*`
+# from `$BASE_REF`, protecting `/.github/workflows/` and `/.github/CODEOWNERS`
+# via CODEOWNERS ensures an autonomous agent (or contributor) cannot modify the
+# workflow YAML itself without human maintainer approval.
+
+/.github/workflows/   @your-org/maintainers
+/.github/CODEOWNERS   @your-org/maintainers
+/scripts/workflow/    @your-org/maintainers
+/.workflow/           @your-org/maintainers
+/.githooks/           @your-org/maintainers
+/.husky/              @your-org/maintainers
+/Makefile             @your-org/maintainers
+/AGENTS.md            @your-org/maintainers
+/CLAUDE.md            @your-org/maintainers

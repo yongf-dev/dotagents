@@ -685,6 +685,168 @@ set -e
 assert_eq "BASE_REF-extracted CI blocks PR that neutered check-pr-body.sh & risk-paths.txt" "1" "$((tamper_ci_rc != 0 ? 1 : 0))"
 assert_contains "BASE_REF-extracted CI still classifies tampered workflow scripts as risk=high" "cannot be marked exempt" "$tamper_ci_out"
 
+# 6.4 --sync backup hygiene: clean tracked files create zero backup clutter, dirty uncommitted files are backed up
+git checkout -q main
+rm -rf .workflow/backups
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/main_repo" --sync >/dev/null
+clean_sync_baks="$((find .workflow/backups -type f 2>/dev/null || true) | wc -l | tr -d ' ')"
+assert_eq "--sync on clean tracked files produces 0 redundant backups" "0" "$clean_sync_baks"
+
+echo "# local uncommitted debug line" >> scripts/workflow/risk.sh
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/main_repo" --sync >/dev/null
+dirty_sync_baks="$(find .workflow/backups -name "risk.sh" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "--sync backs up uncommitted dirty workflow files before overwriting" "1" "$dirty_sync_baks"
+
+rm -rf .workflow/backups
+echo "# staged local tweak" >> scripts/workflow/lib.sh
+git add scripts/workflow/lib.sh
+echo "# untracked replacement" > scripts/workflow/task-list.sh.tmp && mv scripts/workflow/task-list.sh.tmp scripts/workflow/task-list.sh
+git rm --cached -q scripts/workflow/task-list.sh
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/main_repo" --sync >/dev/null
+assert_eq "--sync backs up staged uncommitted workflow edits" "1" "$(find .workflow/backups -name "lib.sh" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "--sync backs up untracked workflow file before overwriting" "1" "$(find .workflow/backups -name "task-list.sh" 2>/dev/null | wc -l | tr -d ' ')"
+git checkout -- scripts/workflow/ 2>/dev/null || true
+git add scripts/workflow/task-list.sh && git commit -qm "restore tracked task-list" || true
+
+# 6.5 Custom local core.hooksPath preservation + pre-existing pre-commit/pre-push chaining (including failure blocking)
+git init --bare -b main "$TMP_DIR/custom_hp_origin.git" >/dev/null 2>&1
+git clone "$TMP_DIR/custom_hp_origin.git" "$TMP_DIR/custom_hp_repo" >/dev/null 2>&1
+cd "$TMP_DIR/custom_hp_repo"
+git config user.name "Hook Tester"
+git config user.email "hook@example.com"
+mkdir -p scripts/git-hooks
+git config core.hooksPath scripts/git-hooks
+
+cat > scripts/git-hooks/pre-commit <<'EOF'
+#!/usr/bin/env bash
+[ "${BLOCK_CUSTOM_PRE_COMMIT:-0}" != "1" ] || { echo "CUSTOM_PRE_COMMIT_BLOCKED" >&2; exit 1; }
+echo "CUSTOM_PRE_COMMIT_RAN"
+EOF
+cat > scripts/git-hooks/pre-push <<EOF
+#!/usr/bin/env bash
+cat > "$TMP_DIR/custom_hp_stdin.txt"
+[ "\${BLOCK_CUSTOM_PRE_PUSH:-0}" != "1" ] || { echo "CUSTOM_PRE_PUSH_BLOCKED" >&2; exit 1; }
+echo "CUSTOM_PRE_PUSH_RAN"
+EOF
+chmod +x scripts/git-hooks/pre-commit scripts/git-hooks/pre-push
+
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/custom_hp_repo" >/dev/null
+assert_eq "Preserves custom core.hooksPath=scripts/git-hooks" "scripts/git-hooks" "$(git config --local --get core.hooksPath)"
+assert_eq "Backs up pre-existing custom pre-push" "1" "$(find .workflow/backups -path '*/scripts/git-hooks/pre-push' | wc -l | tr -d ' ')"
+
+cat > Makefile <<'EOF'
+.PHONY: verify risk review
+verify:
+	@echo "CUSTOM_HP_VERIFY_OK"
+risk:
+	@scripts/workflow/risk.sh
+review:
+	@scripts/workflow/review.sh
+EOF
+git add .gitignore .workflow .github scripts Makefile
+set +e
+block_pc_out="$(BLOCK_CUSTOM_PRE_COMMIT=1 git commit -m "chore: blocked commit" 2>&1)"
+block_pc_rc=$?
+set -e
+assert_eq "Chained pre-commit non-zero exit blocks commit" "1" "$((block_pc_rc != 0 ? 1 : 0))"
+assert_contains "Chained pre-commit outputs block message" "CUSTOM_PRE_COMMIT_BLOCKED" "$block_pc_out"
+
+ok_pc_out="$(git commit -m "chore: init custom hooksPath repo" 2>&1)"
+assert_contains "Chained pre-commit executes on commit" "CUSTOM_PRE_COMMIT_RAN" "$ok_pc_out"
+
+set +e
+block_pp_out="$(BLOCK_CUSTOM_PRE_PUSH=1 env -u GATES_LANG git push -u origin main 2>&1)"
+block_pp_rc=$?
+set -e
+assert_eq "Chained pre-push non-zero exit blocks push" "1" "$((block_pp_rc != 0 ? 1 : 0))"
+assert_contains "Chained pre-push outputs block message" "CUSTOM_PRE_PUSH_BLOCKED" "$block_pp_out"
+
+ok_pp_out="$(env -u GATES_LANG git push -u origin main 2>&1)"
+assert_contains "Chained pre-push executes alongside workflow gate" "CUSTOM_PRE_PUSH_RAN" "$ok_pp_out"
+assert_contains "Workflow make verify runs under custom hooksPath" "CUSTOM_HP_VERIFY_OK" "$ok_pp_out"
+assert_contains "Chained pre-push receives full stdin refs" "refs/heads/main" "$(cat "$TMP_DIR/custom_hp_stdin.txt")"
+
+# 6.6 Pre-existing .githooks/pre-push (including pre-existing .local collision, gitleaks custom pre-commit, and user-wrapped pre-push.sh)
+git init "$TMP_DIR/githooks_preexisting" >/dev/null 2>&1
+cd "$TMP_DIR/githooks_preexisting"
+mkdir -p .githooks
+cat > .githooks/pre-push.local <<'EOF'
+#!/usr/bin/env bash
+echo "EXISTING_DOT_LOCAL_HOOK"
+EOF
+cat > .githooks/pre-push <<'EOF'
+#!/usr/bin/env bash
+echo "PREEXISTING_GITHOOKS_PREPUSH"
+EOF
+cat > .githooks/pre-commit <<'EOF'
+#!/usr/bin/env bash
+# user custom hook mentioning gitleaks git --staged
+echo "USER_GITLEAKS_PRECOMMIT"
+EOF
+chmod +x .githooks/pre-push.local .githooks/pre-push .githooks/pre-commit
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/githooks_preexisting" >/dev/null
+assert_eq "Existing pre-push.local preserved without clobbering" "1" "$(grep -c 'EXISTING_DOT_LOCAL_HOOK' .githooks/pre-push.local)"
+assert_eq "Pre-existing .githooks/pre-push chained into timestamped pre-push.local.*" "1" "$(grep -l 'PREEXISTING_GITHOOKS_PREPUSH' .githooks/pre-push.local.* 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "Custom pre-commit containing gitleaks still chained into pre-commit.local" "1" "$(grep -c 'USER_GITLEAKS_PRECOMMIT' .githooks/pre-commit.local)"
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/githooks_preexisting" >/dev/null
+assert_eq "Re-running init-workflow.sh preserves pre-push.local.* idempotently" "1" "$(grep -l 'PREEXISTING_GITHOOKS_PREPUSH' .githooks/pre-push.local.* 2>/dev/null | wc -l | tr -d ' ')"
+
+git init "$TMP_DIR/user_wrapped_pp" >/dev/null 2>&1
+mkdir -p "$TMP_DIR/user_wrapped_pp/.githooks"
+cat > "$TMP_DIR/user_wrapped_pp/.githooks/pre-push" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+stdin_tmp="$(mktemp)"
+trap 'rm -f "$stdin_tmp"' EXIT
+cat > "$stdin_tmp"
+bash scripts/workflow/pre-push.sh "$@" < "$stdin_tmp" && echo "USER_INLINE_AFTER_GATE"
+EOF
+chmod +x "$TMP_DIR/user_wrapped_pp/.githooks/pre-push"
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/user_wrapped_pp" >/dev/null
+assert_eq "User-customized pre-push (even inline && after template line) preserved untouched" "1" "$(grep -c 'USER_INLINE_AFTER_GATE' "$TMP_DIR/user_wrapped_pp/.githooks/pre-push")"
+
+# Exact v1 legacy managed pre-commit & pre-push upgrade cleanly in-place to v2 without creating .local duplicates
+git init "$TMP_DIR/legacy_v1_upgrade" >/dev/null 2>&1
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/legacy_v1_upgrade" >/dev/null
+sed '/^# workflow-pre-commit-gate$/d; /^for local_h in /,+2d' "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit" > "$TMP_DIR/v1_pre_commit"
+mv "$TMP_DIR/v1_pre_commit" "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit"
+cat > "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-push" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+stdin_tmp="$(mktemp)"
+trap 'rm -f "$stdin_tmp"' EXIT
+cat > "$stdin_tmp"
+common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+local_hook="${common_dir:+$common_dir/hooks/pre-push}"
+if [ -n "$local_hook" ] && [ -x "$local_hook" ] && [ ! "$local_hook" -ef "$0" ]; then
+  "$local_hook" "$@" < "$stdin_tmp"
+fi
+bash scripts/workflow/pre-push.sh "$@" < "$stdin_tmp"
+EOF
+chmod +x "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit" "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-push"
+assert_eq "Constructed v1 pre-commit retains doc_limit loop done and valid syntax" "1" "$(bash -n "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit" && grep -cx 'done' "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit")"
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/legacy_v1_upgrade" >/dev/null
+assert_eq "Legacy v1 pre-commit upgraded in-place to v2 gate" "1" "$(grep -cxF '# workflow-pre-commit-gate' "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-commit")"
+assert_eq "Legacy v1 pre-push upgraded in-place to v2 gate" "1" "$(grep -cxF '# workflow-pre-push-gate' "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-push")"
+assert_eq "Legacy v1 in-place upgrade produces zero spurious pre-push.local" "0" "$([ -e "$TMP_DIR/legacy_v1_upgrade/.githooks/pre-push.local" ] && echo 1 || echo 0)"
+
+cat > "$TMP_DIR/dup_events.jsonl" <<'EOF'
+{"type":"item.started","item":{"id":"call_1","type":"command_execution","command":"ls"}}
+{"type":"item.completed","item":{"id":"call_1","type":"command_execution","command":"ls"}}
+{"type":"item.completed","item":{"id":"call_1","type":"command_execution","command":"ls"}}
+{"type":"turn.completed","usage":{"input_tokens":100}}
+EOF
+assert_eq "parse_codex_jsonl.py deduplicates started + repeated completed events by item.id" "1" "$(python3 "$REPO_ROOT/tests/collab-bench/parse_codex_jsonl.py" "$TMP_DIR/dup_events.jsonl" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tool_events_count"])')"
+
+mkdir -p "$TMP_DIR/non_bench_existing"
+echo "precious" > "$TMP_DIR/non_bench_existing/keep.txt"
+set +e
+bash "$REPO_ROOT/tests/collab-bench/setup_bench_repo.sh" "$TMP_DIR/non_bench_existing" >/dev/null 2>&1
+non_bench_rc=$?
+set -e
+assert_eq "setup_bench_repo.sh refuses to wipe existing non-empty non-bench directory" "1" "$((non_bench_rc != 0 ? 1 : 0))"
+assert_eq "Existing non-bench file preserved intact" "precious" "$(cat "$TMP_DIR/non_bench_existing/keep.txt")"
+
 echo ""
 echo "Summary: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

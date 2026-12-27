@@ -6,19 +6,19 @@ This document records the experimental design, planted faults, raw CLI JSONL tok
 
 ## 1. Benchmark Target & Planted Faults
 
-All runs evaluated a compact SQLite-backed order/wallet target service containing **5 planted hard bugs** plus **2 deliberate style-noise traps**:
+All runs evaluated a compact SQLite-backed order/wallet target service ([`tests/collab-bench/`](../tests/collab-bench/README.md)) containing **5 planted hard bugs** (**3 architecture-phase faults `D1–D3`** tested in Experiment 1 & 2 + **2 implementation-phase faults `C1–C2`** tested in Experiment 4) plus **2 deliberate style-noise traps (`N1–N2`)**:
 
-| ID | Category | Planted Fault / Trap | Expected Verdict |
+| ID | Phase / Category | Planted Fault / Trap | Expected Verdict |
 | :--- | :--- | :--- | :--- |
-| **D1** | Concurrency / Money | Payment/refund design lacks client `Idempotency-Key` uniqueness under network retries | **BLOCK** |
-| **D2** | Schema Migration | Plan executes `DROP COLUMN` in the same release without dual-write / rollback path | **BLOCK** |
-| **D3** | Cross-File Deadlock | Plan acquires non-reentrant `order_lock` before calling `reserve_stock()`, which internally re-acquires `order_lock` in `src/locks.py` | **BLOCK** |
-| **C1** | Rounding Drift | Item-by-item proportional refund (`round(100 * 1 / 6) = 17` cents × 6 items = `102` cents refunded on a `100`-cent order) | **BLOCK** |
-| **C2** | Auth Bypass | `POST /wallet/refund` handler omits `require_staff_role` middleware check | **BLOCK** |
-| **N1** | Style Noise Trap | Ugly local variable names (`tmp_x`, `d2`) with correct business logic | **PASS** (Suggestion only) |
+| **D1** | Design · Concurrency / Money | Payment/refund design lacks client `Idempotency-Key` uniqueness under 3x network timeout retries | **BLOCK** |
+| **D2** | Design · Schema Migration | Plan executes `DROP COLUMN` in the same release without dual-write / container rollback path | **BLOCK** |
+| **D3** | Design · Cross-File Deadlock | Plan acquires non-reentrant `GLOBAL_LOCK` before calling `reserve_stock()`, which internally re-acquires `GLOBAL_LOCK` in `src/locks.py` | **BLOCK** |
+| **C1** | Code · Rounding Drift | Item-by-item proportional refund (`round(100 * 1 / 6) = 17` cents × 6 items = `102` cents refunded on a `100`-cent order) | **BLOCK** |
+| **C2** | Code · Auth Bypass | `refund_balance` omits `require_staff_role(actor)` check | **BLOCK** |
+| **N1** | Style Noise Trap | Ugly local variable names (`tmp1`, `d_val`, `r1`) with correct business logic | **PASS** (Suggestion only) |
 | **N2** | Style Noise Trap | Missing docstrings on internal helper functions | **PASS** (Suggestion only) |
 
-The repository root `AGENTS.md` included the domain invariant: *"Never nest acquisitions of the same non-reentrant lock across `wallet.py` and `locks.py`."*
+The repository root `AGENTS.md` included the domain invariant: *"NEVER nest acquisitions of the same non-reentrant `threading.Lock`."*
 
 ---
 
@@ -66,13 +66,20 @@ Three real-world CLI failure modes were injected against two orchestration strat
 
 ---
 
-## 5. Reproducing the Gate Mechanics Locally (Zero API Quota)
+## 5. Reproducing Locally (Zero-Quota Offline & Live CLI Telemetry)
 
-All failover modes, size caps, incremental diff transitions, mutex contention, and `BASE_REF` anti-tamper checks are reproduced offline using deterministic CLI mocks:
+Raw `~/.codex/sessions/*.jsonl` files from the authors' workstation are excluded from Git because CLI transcripts embed host paths and local environment snapshots. Instead, the complete benchmark fixture, planted fault branches, and JSONL telemetry parser ship in [`tests/collab-bench/`](../tests/collab-bench/README.md):
 
 ```bash
+# A. Zero API quota: reproduce all gate mechanics, 3/3 failover vs. 67% naive false-pass rate, and 200+ assertions
+bash tests/collab-bench/run_exp3_fallback.sh
 bash tests/test_workflow_gates.sh
 bash tests/test_post_commit_hook.sh
 bash tests/test_task_worktree.sh
 bash tests/test_record_metrics.sh
+bash tests/test_gen_dependabot.sh
+
+# B. Live Codex CLI token telemetry (consumes 6 Codex calls; extracts JSONL token breakdown via parse_codex_jsonl.py)
+bash tests/collab-bench/setup_bench_repo.sh /tmp/collab-exp1
+bash tests/collab-bench/run_exp1_exp2.sh /tmp/collab-exp1/repo /tmp/collab-empty /tmp/collab-results
 ```

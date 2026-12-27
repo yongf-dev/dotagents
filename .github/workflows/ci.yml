@@ -19,9 +19,10 @@ jobs:
           node --check skills/ui-layout-audit/scripts/audit_layout.mjs
           ./install.sh --dry-run
           python3 scripts/skill-archive.py --skills-dir /tmp/nonexistent-skills
-      - name: Run all 4 workflow & hook test suites
+      - name: Run all 5 workflow & hook test suites
         run: |
           bash tests/test_workflow_gates.sh
           bash tests/test_post_commit_hook.sh
           bash tests/test_task_worktree.sh
           bash tests/test_record_metrics.sh
+          bash tests/test_gen_dependabot.sh

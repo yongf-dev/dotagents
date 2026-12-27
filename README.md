@@ -4,7 +4,7 @@
 
 **Unified skill bus, drift-proof rules, fail-closed Git gates, and high-signal shared memory for Codex, Claude Code & Google Antigravity (`agy`).**
 
-[![Test Suites](https://img.shields.io/badge/tests-150%2B_assertions_passing-brightgreen)](#tested-like-production)
+[![Test Suites](https://img.shields.io/badge/tests-200%2B_assertions_passing-brightgreen)](#tested-like-production)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0_(Bash_%2B_Git)-blue)](#quick-start-60-seconds)
 [![Supported CLIs](https://img.shields.io/badge/CLIs-Codex_%7C_Claude_Code_%7C_Antigravity-purple)](#pillar-1--unified-rules--skill-bus)
 [![i18n](https://img.shields.io/badge/GATES__LANG-en_%7C_zh-orange)](#bilingual-gate-output-gates_lang)
@@ -96,13 +96,15 @@ $ DEFAULT_BRANCH=feat/wallet git push origin HEAD:master
 
 ## Empirical Benchmark: Why These Gates Exist
 
-Every guardrail in `dotagents` was validated against an adversarial multi-CLI benchmark (with planted deadlocks, non-idempotent refunds, destructive `DROP COLUMN` migrations, and style-noise traps) measured directly from raw CLI JSONL token telemetry (full methodology, per-run token breakdown & local reproduction in [`docs/benchmark.md`](./docs/benchmark.md)):
+Every guardrail in `dotagents` was validated against an adversarial multi-CLI benchmark ([`tests/collab-bench/`](./tests/collab-bench/README.md), containing **5 planted hard bugs** — `D1–D3` in architecture design + `C1–C2` in code implementation — plus `2` style-noise traps) measured directly from Codex CLI JSONL token telemetry (full methodology & per-run token breakdown in [`docs/benchmark.md`](./docs/benchmark.md)):
 
-| Configuration | Shell Calls by Reviewer | Input Tokens | Latency | Hard Bugs Caught (`4/4`) | Hidden Deadlock (`locks.py`) | Style-Noise False Blocks |
+| Architecture Review Configuration (Experiment 1 & 2) | Shell Calls by Reviewer | Input Tokens | Latency | Design Bugs (`D1, D2`) | Cross-File Deadlock (`D3`) | Style-Noise False Blocks |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Unrestricted Full Plan (`medium`, repo roaming)** | 2 (`cat` + `python3`) | `52,184` | `61.3s` | **4 / 4** | **Blocked** | `0` |
-| **`design-review.sh` (`<=120L` digest, `low`, in-repo no-roam)** | **0** | **`15,787` (-69.7%)** | **`35.4s`** | **4 / 4** | **Blocked** | **`0`** |
-| **Same digest run in `-C /tmp/empty` isolated dir** | 0 | `15,498` (-70.3%) | `37.7s` | 4 / 4 | **Downgraded to suggestion** | `0` |
+| **Unrestricted Full Plan (`medium`, repo roaming)** | 2 (`cat` + `python3`) | `52,184` | `61.3s` | **2 / 2** | **Blocked** | `0` |
+| **`design-review.sh` (`<=120L` digest, `low`, in-repo no-roam)** | **0** | **`15,787` (-69.7%)** | **`35.4s`** | **2 / 2** | **Blocked** | **`0`** |
+| **Same digest run in `-C /tmp/empty` isolated dir** | 0 | `15,498` (-70.3%) | `37.7s` | 2 / 2 | **Downgraded to suggestion** | `0` |
+
+> *Paired code-review experiment (`make review`, Experiment 4) caught `2 / 2` implementation bugs (`C1` rounding overpayment, `C2` missing auth) with `0` false blocks on `N1/N2` — **`5 / 5` planted hard bugs caught end-to-end**.*
 
 ### Three Counter-Intuitive Takeaways
 1. **Repo roaming is the #1 quota killer**: Just 2 shell calls by a reviewer agent bloated input tokens by **3.2x (`16.4k -> 52.2k`)**; 8–10 exploratory calls in a monorepo routinely cross `200k` tokens. Inlining key code facts into a `<=120`-line digest with an explicit *"Do not run commands"* rule saves **69.7%** of tokens with zero loss in bug detection.
@@ -172,7 +174,8 @@ python3 scripts/skill-archive.py --cli all --apply  # Move non-core skills to sk
   - Unified `DEFAULT_BRANCH` resolution (`workflow.defaultBranch` -> `origin/HEAD` -> `main` / `master`) across `lib.sh`, `risk.sh`, `review.sh`, and `task-*.sh`.
   - `pre-push.sh` unsets caller `DEFAULT_BRANCH` env vars, cross-checks local config against `git ls-remote --symref` (**fail-closed** on mismatch or ambiguity), blocks direct high-risk pushes, verifies `.review/<sha>.md` SHA + strict executor allowlist + verdict, and runs `make verify`.
   - `pr-checklist.yml` extracts `risk.sh`, `check-pr-body.sh`, and `.workflow/*` **from `$BASE_REF`** (`git show "$BASE_REF:..."`) into a temp sandbox so an agent cannot weaken gate scripts inside its own PR.
-  - **Threat Model & GitHub Pairing**: `dotagents` is an *AI Agent Engineering Harness* (preventing autonomous agent drift, skipped reviews, silent `exit 0` rate-limit passes, and in-PR script tampering)—not a cryptographic control against a malicious human with push rights (`--no-verify`). `.review/<sha>.md` stays gitignored by design to avoid commit-SHA chicken-and-egg loops; pair `pr-checklist.yml` with `.github/CODEOWNERS` on `/.github/workflows/` + GitHub Branch Protection Required Checks so workflow YAML changes themselves require human sign-off.
+  - **Threat Model & GitHub Pairing**: `dotagents` is an *AI Agent Engineering Harness* (preventing autonomous agent drift, skipped reviews, silent `exit 0` rate-limit passes, and in-PR script tampering)—not a cryptographic control against a malicious human with push rights (`--no-verify` or hand-crafted local `.review/<sha>.md`). `.review/<sha>.md` stays gitignored by design to avoid commit-SHA chicken-and-egg loops. Because GitHub's `pull_request` event executes workflow YAML from the PR merge ref (an in-YAML self-diff `exit 1` could be deleted by a tampered PR while blocking legitimate `--sync` upgrades), copy [`examples/CODEOWNERS`](./examples/CODEOWNERS) to `.github/CODEOWNERS` and enable `"Require review from Code Owners"` + Required Status Checks in GitHub Branch Protection / Rulesets so changes to `/.github/workflows/` require human maintainer sign-off.
+- **Guarded Dependabot Config & Metadata-Only Auto-Merge (`gen-dependabot.sh` + [`examples/github-workflows/dependabot-auto-merge.yml`](./examples/github-workflows/dependabot-auto-merge.yml))**: `init-workflow.sh` auto-discovers single/monorepo `npm`, `pip`/`uv`, and `github-actions` ecosystems to generate `.github/dependabot.yml`; pair with the opt-in `dependabot-auto-merge.yml` workflow (`pull_request_target` with **zero untrusted PR code checkout**, consuming `dependabot/fetch-metadata@v3` only, blocking `github-actions` / `semver-major` / core framework & DB driver packages, requiring green CI checks, and binding both approval and squash auto-merge to `--match-head-commit "$HEAD_SHA"`).
 
 ### Pillar 3 · Parallel Worktrees, Metrics & Built-in Skills
 - **Isolated Multi-Agent Worktrees (`task-start.sh` / `task-list.sh` / `task-finish.sh`)**:
@@ -229,13 +232,15 @@ All core gate scripts and hooks default to **English** (`GATES_LANG=en`) and nat
 
 ## Tested Like Production
 
-Zero external test frameworks required. Four self-contained test suites (150+ assertions) mock rate-limit failovers, `exit 0` malformed responses, forged SHA/executor review files, `DEFAULT_BRANCH` spoofing, `main` vs `master` auto-detection, `init-workflow.sh` backups & `.git/hooks` chaining, `$BASE_REF` anti-tamper extraction, `task-finish.sh` 7-precondition cleanup, dual-process mutex contention, and `flock` CSV escaping:
+Zero external test frameworks required. Five self-contained test suites (200+ assertions) plus the [`tests/collab-bench/`](./tests/collab-bench/README.md) benchmark harness mock rate-limit failovers, `exit 0` malformed responses, forged SHA/executor review files, `DEFAULT_BRANCH` spoofing, `main` vs `master` auto-detection, `init-workflow.sh` dirty-sync backups & custom `core.hooksPath` / `.githooks` chaining, `$BASE_REF` anti-tamper extraction, Dependabot metadata-only auto-merge guardrails, `task-finish.sh` 7-precondition cleanup, dual-process mutex contention, and `flock` CSV escaping:
 
 ```bash
-bash tests/test_workflow_gates.sh    # risk, design-review, review, pre-push, init-workflow, BASE_REF, en/zh
-bash tests/test_post_commit_hook.sh  # _forward_local 13 hooks, worktrees, recursion guards
-bash tests/test_task_worktree.sh     # task-start, task-list & task-finish 7 preconditions on main/master
-bash tests/test_record_metrics.sh    # first-commit CI, --defects backfill, flock dedup, RFC-4180 CSV escaping
+bash tests/test_workflow_gates.sh            # risk, design-review, review, pre-push, init-workflow, BASE_REF, en/zh
+bash tests/test_post_commit_hook.sh          # _forward_local 13 hooks, worktrees, recursion guards
+bash tests/test_task_worktree.sh             # task-start, task-list & task-finish 7 preconditions on main/master
+bash tests/test_record_metrics.sh            # first-commit CI, --defects backfill, flock dedup, RFC-4180 CSV escaping
+bash tests/test_gen_dependabot.sh            # monorepo dependabot.yml discovery & metadata-only auto-merge guardrails
+bash tests/collab-bench/run_exp3_fallback.sh # 0-quota failover drill (3/3 vs. 67% naive pipe false-pass rate)
 ```
 
 ## License

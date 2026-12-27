@@ -4,7 +4,7 @@
 
 **面向 Codex、Claude Code 与 Google Antigravity (`agy`) 的统一技能总线、防漂移规则同步、fail-closed 机器门禁与高信噪比双层记忆体系。**
 
-[![Test Suites](https://img.shields.io/badge/tests-150%2B_assertions_passing-brightgreen)](#生产级全路径单测)
+[![Test Suites](https://img.shields.io/badge/tests-200%2B_assertions_passing-brightgreen)](#生产级全路径单测)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0_(Bash_%2B_Git)-blue)](#60-秒快速上手)
 [![Supported CLIs](https://img.shields.io/badge/CLIs-Codex_%7C_Claude_Code_%7C_Antigravity-purple)](#支柱-1--三端统一规则与技能总线)
 [![i18n](https://img.shields.io/badge/GATES__LANG-en_%7C_zh-orange)](#中英双语门禁切换gates_lang)
@@ -97,13 +97,15 @@ $ DEFAULT_BRANCH=feat/wallet git push origin HEAD:master
 
 ## 基准实测：每一条规则都有实测数据支撑
 
-我们在预埋了**重入死锁、逐件退款精度尾差、缺少鉴权、破坏性 `DROP COLUMN` 迁移及烂命名/缺注释干扰项**的靶场仓库上，直接采集 CLI 原始 JSONL Token 账单做了严格对照测试（完整实验构造、逐轮 JSONL Token 分项账单与零成本本地复现方法见 [`docs/benchmark.md`](./docs/benchmark.md)）：
+我们在预埋了 **5 个核心硬伤**（架构设计阶段 `D1–D3` 共 3 个 + 代码实现阶段 `C1–C2` 共 2 个）及 **2 个命名/缺注释噪声干扰项** 的可复现靶场（[`tests/collab-bench/`](./tests/collab-bench/README.md)）上，直接采集 Codex CLI JSONL Token 账单做了严格对照测试（完整实验构造与逐轮 JSONL Token 分项账单见 [`docs/benchmark.md`](./docs/benchmark.md)）：
 
-| 实验组配置 | 审核端 Shell 调用 | 输入 Token | 耗时 | 核心硬伤检出 (`4/4`) | 隐蔽跨文件死锁 (`locks.py`) | 命名/注释噪声误报 |
+| 架构设计审核实验组（实验 1 & 2） | 审核端 Shell 调用 | 输入 Token | 耗时 | 设计硬伤检出 (`D1, D2`) | 隐蔽跨文件死锁 (`D3`) | 命名/注释噪声误报 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **传统全文送审（`medium`，允许自由翻仓）** | 2 次 (`cat` + `python3`) | `52,184` | `61.3s` | **4 / 4** | **阻断** | `0` |
-| **`design-review.sh`（`≤120 行`摘要单 + `low` + 仓内禁翻仓）** | **0 次** | **`15,787` (-69.7%)** | **`35.4s`** | **4 / 4** | **阻断** | **`0`** |
-| **同一份摘要单切到 `-C /tmp/empty` 空目录运行** | 0 次 | `15,498` (-70.3%) | `37.7s` | 4 / 4 | **退化为“建议”** | `0` |
+| **传统全文送审（`medium`，允许自由翻仓）** | 2 次 (`cat` + `python3`) | `52,184` | `61.3s` | **2 / 2** | **阻断** | `0` |
+| **`design-review.sh`（`≤120 行`摘要单 + `low` + 仓内禁翻仓）** | **0 次** | **`15,787` (-69.7%)** | **`35.4s`** | **2 / 2** | **阻断** | **`0`** |
+| **同一份摘要单切到 `-C /tmp/empty` 空目录运行** | 0 次 | `15,498` (-70.3%) | `37.7s` | 2 / 2 | **退化为“建议”** | `0` |
+
+> *配套代码审核实验（`make review`，实验 4）另行检出实现阶段全部 `2 / 2` 个硬伤（`C1` 逐件退款精度尾差、`C2` 漏店员鉴权）且 `N1/N2` 零误报——**设计 + 代码全套 `5 / 5` 个预埋硬伤 100% 检出**。*
 
 ### 三条反直觉的实战结论
 1. **“自由翻仓”才是额度暴涨头号元凶**：审核 Agent 仅仅执行 2 次终端探查，输入 Token 就从 `16.4k` 飙升至 **`52.2k`（3.2 倍）**；在大仓库翻 8～10 轮直接破 `200k`。由主 Agent 先提炼 `≤120 行` 摘要单并禁翻仓，**直省 69.7% Token 且检出率不降反稳**。
@@ -171,7 +173,8 @@ python3 scripts/skill-archive.py --cli all --apply  # 移入 skills-archive/ 释
   - 全套脚本通过 `lib.sh` 统一自动识别默认主干（`workflow.defaultBranch` → `origin/HEAD` → `main` / `master`），原生兼容 `main` 与 `master` 仓库；
   - `pre-push.sh` 入口强制 `unset DEFAULT_BRANCH`，交叉核验本地配置与远端 `HEAD` 符号引用（不一致或无法确认时 **fail-closed 拒绝推送**），拦截高危直推并核验 `.review/<sha>.md` 指纹、严格执行方白名单与 `make verify`；
   - `pr-checklist.yml` 在 CI 中通过 `git show "$BASE_REF:..."` **从目标主干提取受信任的裁判脚本与高危路径表到临时沙盒运行**，防止 Agent 在 PR 里篡改门禁脚本放自己过关；
-  - **威胁模型边界说明**：`dotagents` 定位为 **AI Agent 工程约束底座**（防范本机/沙箱内 Agent 忘规则、跳审核、`exit 0` 限流假通过及顺手改弱门禁脚本），而非防范拥有仓库直推权限的人类恶意绕过（`--no-verify`）。`.review/<sha>.md` 保持 gitignore 以避免“提交后 commit SHA 改变”的死锁；建议配合 `.github/CODEOWNERS`（锁住 `/.github/workflows/`）与 GitHub Branch Protection 必过检查，防止 PR 直接修改 workflow YAML 自身。
+  - **威胁模型边界说明**：`dotagents` 定位为 **AI Agent 工程约束底座**（防范本机/沙箱内 Agent 忘规则、跳审核、`exit 0` 限流假通过及顺手改弱门禁脚本），而非防范拥有仓库直推权限的人类恶意对抗（`--no-verify` 或手写本地 `.review/<sha>.md`）。`.review/<sha>.md` 保持 gitignore 以避免“提交后 commit SHA 改变”的死锁。由于 GitHub `pull_request` 事件执行的是 PR 分支合并后的 workflow YAML（在 YAML 内写自检 `exit 1` 既会被篡改 PR 一并删掉、又会卡死正常的 `--sync` 升级），请将 [`examples/CODEOWNERS`](./examples/CODEOWNERS) 复制为 `.github/CODEOWNERS` 并在 GitHub Branch Protection / Rulesets 中同时开启 `"Require review from Code Owners"` 与必过状态检查，从服务端强制要求人工审批 `/.github/workflows/` 变更。
+- **供应链与 Dependabot 零代码检出自动合并（`gen-dependabot.sh` + [`examples/github-workflows/dependabot-auto-merge.yml`](./examples/github-workflows/dependabot-auto-merge.yml)）**：`init-workflow.sh` 自动扫描单仓/多包仓库的 `npm`、`pip`/`uv` 与 `github-actions` 生成 `.github/dependabot.yml`；可选接入 `dependabot-auto-merge.yml`（基于 `pull_request_target` 但**绝不 checkout 不可信 PR 代码**，仅读取 `dependabot/fetch-metadata@v3` 元数据，显式拦截 `github-actions`、`semver-major` 与核心框架/数据库驱动升级，强制核验 CI 绿灯并将审批与 squash 合并同时绑定至 `--match-head-commit "$HEAD_SHA"`）。
 
 ### 支柱 3 · 并行 Worktree、效能度量与开箱即用技能
 - **多 Agent 并行生命周期（`task-start.sh` / `task-list.sh` / `task-finish.sh`）**：
@@ -228,13 +231,15 @@ python3 scripts/skill-archive.py --cli all --apply  # 移入 skills-archive/ 释
 
 ## 生产级全路径单测
 
-无需安装任何第三方测试框架，4 套独立测试套件（共 **150+ 条断言**）完整模拟限流回退、`exit 0` 异常文本、伪造 SHA/执行方审核文件、伪造 `DEFAULT_BRANCH` 环境变量、`main`/`master` 自动识别、`init-workflow.sh` 覆盖备份与 `.git/hooks` 透传、`$BASE_REF` 基线防篡改提取、`task-finish.sh` 7 道安全核验、双进程并发抢锁及 `flock` CSV 转义：
+无需安装任何第三方测试框架，5 套独立测试套件（共 **200+ 条断言**）外加 [`tests/collab-bench/`](./tests/collab-bench/README.md) 基准复现靶场完整模拟限流回退、`exit 0` 异常文本、伪造 SHA/执行方审核文件、伪造 `DEFAULT_BRANCH` 环境变量、`main`/`master` 自动识别、`init-workflow.sh` 脏修改备份与自定义 `core.hooksPath`/`.githooks` 无损串接、`$BASE_REF` 基线防篡改提取、Dependabot 零检出自动合并护栏、`task-finish.sh` 7 道安全核验、双进程并发抢锁及 `flock` CSV 转义：
 
 ```bash
-bash tests/test_workflow_gates.sh    # risk / design-review / review / pre-push / init-workflow / BASE_REF / 中英双语
-bash tests/test_post_commit_hook.sh  # _forward_local 13 钩子透传 / worktree / 双重防递归
-bash tests/test_task_worktree.sh     # task-start / task-list / task-finish 7 道安全核验（main & master）
-bash tests/test_record_metrics.sh    # 首提 CI 检测 / --defects 原地回填 / flock 幂等去重 / RFC-4180 CSV 转义
+bash tests/test_workflow_gates.sh            # risk / design-review / review / pre-push / init-workflow / BASE_REF / 中英双语
+bash tests/test_post_commit_hook.sh          # _forward_local 13 钩子透传 / worktree / 双重防递归
+bash tests/test_task_worktree.sh             # task-start / task-list / task-finish 7 道安全核验（main & master）
+bash tests/test_record_metrics.sh            # 首提 CI 检测 / --defects 原地回填 / flock 幂等去重 / RFC-4180 CSV 转义
+bash tests/test_gen_dependabot.sh            # 多子包 dependabot.yml 自动生成与自动合并安全护栏校验
+bash tests/collab-bench/run_exp3_fallback.sh # 0 额度故障回退靶场演练（3/3 准确回退 vs 传统管道 67% 假通过率）
 ```
 
 ## License
