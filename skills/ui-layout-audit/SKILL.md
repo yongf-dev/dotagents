@@ -35,7 +35,7 @@ description: >-
 
 ## 3. Quick Start (Zero-Dependency CLI)
 
-Bundled script: `scripts/audit_layout.mjs` (Node 22+/24 built-in `fetch` + `WebSocket` + local Google Chrome, no `npm install`).
+Bundled script: `scripts/audit_layout.mjs` (Node 22+/24 built-in `fetch` + `WebSocket` + local Chrome/Chromium on macOS or Linux, no `npm install`). Auto-detects macOS Chrome/Chromium and Linux `google-chrome` / `chromium` on `PATH` (or override via `--chrome-bin` / `CHROME_BIN`).
 
 ```bash
 node ~/.gemini/config/skills/ui-layout-audit/scripts/audit_layout.mjs \
@@ -56,6 +56,8 @@ node ~/.gemini/config/skills/ui-layout-audit/scripts/audit_layout.mjs \
 - `--strict-table`: Enforce single-line cells across all table `<td>` elements (except `--ignore` allowlists) and flag clipped cells even if `title` is present.
 - `--cookie <name=value>`: Repeatable cookie header injected via CDP `Network.setExtraHTTPHeaders`.
 - `--spki <base64>`: Pin a self-signed CA SPKI hash (`--ignore-certificate-errors-spki-list`) without disabling TLS globally.
+- `--chrome-bin <path>` / `CHROME_BIN`: Explicit Chrome/Chromium binary path (auto-detected on macOS and Linux by default).
+- `--port <num>` / `CDP_PORT`: Local Chrome DevTools debugging port (default `9239`).
 - `--out-dir <dir>`: Output directory for issue PNG screenshots and `report.json` (default `/tmp/ui_layout_audit`).
 - Exit code: `0` when 0 layout issues and 0 console/page errors; `1` otherwise.
 

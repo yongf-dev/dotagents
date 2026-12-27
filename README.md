@@ -4,7 +4,7 @@
 
 **Unified skill bus, drift-proof rules, fail-closed Git gates, and high-signal shared memory for Codex, Claude Code & Google Antigravity (`agy`).**
 
-[![Test Suites](https://img.shields.io/badge/tests-130%2B_assertions_passing-brightgreen)](#tested-like-production)
+[![Test Suites](https://img.shields.io/badge/tests-150%2B_assertions_passing-brightgreen)](#tested-like-production)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0_(Bash_%2B_Git)-blue)](#quick-start-60-seconds)
 [![Supported CLIs](https://img.shields.io/badge/CLIs-Codex_%7C_Claude_Code_%7C_Antigravity-purple)](#pillar-1--unified-rules--skill-bus)
 [![i18n](https://img.shields.io/badge/GATES__LANG-en_%7C_zh-orange)](#bilingual-gate-output-gates_lang)
@@ -96,7 +96,7 @@ $ DEFAULT_BRANCH=feat/wallet git push origin HEAD:master
 
 ## Empirical Benchmark: Why These Gates Exist
 
-Every guardrail in `dotagents` was validated against an adversarial multi-CLI benchmark (with planted deadlocks, non-idempotent refunds, destructive `DROP COLUMN` migrations, and style-noise traps) measured directly from raw CLI JSONL token telemetry:
+Every guardrail in `dotagents` was validated against an adversarial multi-CLI benchmark (with planted deadlocks, non-idempotent refunds, destructive `DROP COLUMN` migrations, and style-noise traps) measured directly from raw CLI JSONL token telemetry (full methodology, per-run token breakdown & local reproduction in [`docs/benchmark.md`](./docs/benchmark.md)):
 
 | Configuration | Shell Calls by Reviewer | Input Tokens | Latency | Hard Bugs Caught (`4/4`) | Hidden Deadlock (`locks.py`) | Style-Noise False Blocks |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -146,9 +146,9 @@ cd ~/dotagents
 Optional: install SHA-256 pinned third-party skill suites (`superpowers`, `grill-me`, `ponytail` with cross-CLI compatibility patch) or cold-archive low-frequency skills:
 
 ```bash
-./codex/install-locked-skills.sh
-python3 scripts/skill-archive.py          # Dry-run preview
-python3 scripts/skill-archive.py --apply  # Move non-core skill symlinks to skills-archive/
+./codex/install-locked-skills.sh              # Install to Codex + broadcast leaf symlinks to Antigravity & Claude
+python3 scripts/skill-archive.py --cli all    # Dry-run preview across all 3 CLIs
+python3 scripts/skill-archive.py --cli all --apply  # Move non-core skills to skills-archive/
 ```
 
 ---
@@ -168,17 +168,19 @@ python3 scripts/skill-archive.py --apply  # Move non-core skill symlinks to skil
   - Enforces size caps (`<=120` lines / `6KB` for design digests; `<=2000` diff lines for code).
   - Auto-escalates round 1 to `effort=medium` **only** when `.workflow/risk-paths.txt` matches; keeps `>3` normal files and round 2+ incremental diffs at `effort=low`.
   - Blocks 0-diff re-runs (`exit 1`), prevents race conditions via atomic directory locks (`.review/.lock-*`), caps retries (`2` design / `3` code rounds, `exit 6`), and logs every call to `.review/usage.log`.
-- **`pre-push.sh` & Anti-Tamper `pr-checklist.yml`**:
-  - `pre-push.sh` unsets caller `DEFAULT_BRANCH` env vars, resolves the true default branch from local config or `git ls-remote --symref` (**fail-closed** if ambiguous), blocks direct high-risk pushes, verifies `.review/<sha>.md` SHA + executor + verdict, and runs `make verify`.
+- **`pre-push.sh` & Baseline-Extracted `pr-checklist.yml`**:
+  - Unified `DEFAULT_BRANCH` resolution (`workflow.defaultBranch` -> `origin/HEAD` -> `main` / `master`) across `lib.sh`, `risk.sh`, `review.sh`, and `task-*.sh`.
+  - `pre-push.sh` unsets caller `DEFAULT_BRANCH` env vars, cross-checks local config against `git ls-remote --symref` (**fail-closed** on mismatch or ambiguity), blocks direct high-risk pushes, verifies `.review/<sha>.md` SHA + strict executor allowlist + verdict, and runs `make verify`.
   - `pr-checklist.yml` extracts `risk.sh`, `check-pr-body.sh`, and `.workflow/*` **from `$BASE_REF`** (`git show "$BASE_REF:..."`) into a temp sandbox so an agent cannot weaken gate scripts inside its own PR.
+  - **Threat Model & GitHub Pairing**: `dotagents` is an *AI Agent Engineering Harness* (preventing autonomous agent drift, skipped reviews, silent `exit 0` rate-limit passes, and in-PR script tampering)—not a cryptographic control against a malicious human with push rights (`--no-verify`). `.review/<sha>.md` stays gitignored by design to avoid commit-SHA chicken-and-egg loops; pair `pr-checklist.yml` with `.github/CODEOWNERS` on `/.github/workflows/` + GitHub Branch Protection Required Checks so workflow YAML changes themselves require human sign-off.
 
 ### Pillar 3 · Parallel Worktrees, Metrics & Built-in Skills
 - **Isolated Multi-Agent Worktrees (`task-start.sh` / `task-list.sh` / `task-finish.sh`)**:
   - `task-start.sh <name> [type]` creates sibling worktrees (`../<repo>-wt/<type>-<name>`) with overwrite protection.
   - `task-finish.sh <branch>` enforces **7 preconditions** before cleanup (PR is `MERGED`, target branch matches default branch, worktree clean, local & remote SHAs match `pr_head`, zero open dependent PRs, main checkout clean & fast-forwardable) and deletes remote refs atomically via `--force-with-lease`.
-- **D10 Engineering Metrics Ledger (`record-metrics.sh`)**: Appends `merged_at,branch,pr_number,risk,review_executor,review_rounds,ci_first_pass,rework_commits,post_merge_defects` to `.workflow/metrics.csv` using `fcntl.flock` deduplication.
+- **D10 Engineering Metrics Ledger (`record-metrics.sh`)**: Appends `merged_at,branch,pr_number,risk,review_executor,review_rounds,ci_first_pass,rework_commits,post_merge_defects` to `.workflow/metrics.csv` using `fcntl.flock` deduplication (inspects first-commit check-runs for true `ci_first_pass` and supports `--defects <n>` post-merge backfill).
 - **2 Production Built-in Skills**:
-  - **`skills/ui-layout-audit`**: **Zero-dependency** multi-viewport real-browser layout auditor (uses Node 22+ native `fetch`/`WebSocket` against local Chrome CDP—no Playwright/Puppeteer install). Checks **7 layout invariants** across `1440x900`, `1024x768`, `768x1024`, and `390x844`: single-line control wrapping, Canvas-measured input placeholder/value clipping, ancestor overflow clipping, pairwise bounding-box occlusion, off-screen modal footers, **table column-width skew (`col_width_skew`)**, and mobile touch target sizing.
+  - **`skills/ui-layout-audit`**: **Zero-dependency** multi-viewport real-browser layout auditor (uses Node 22+ native `fetch`/`WebSocket` against local Chrome/Chromium CDP on macOS & Linux—no Playwright/Puppeteer install). Checks **7 layout invariants** across `1440x900`, `1024x768`, `768x1024`, and `390x844`: single-line control wrapping, Canvas-measured input placeholder/value clipping, ancestor overflow clipping, pairwise bounding-box occlusion, off-screen modal footers, **table column-width skew (`col_width_skew`)**, and mobile touch target sizing.
   - **`skills/dispatch-templates`**: Structured 5-element briefs (`/feature`, `/bugfix`, `/high-risk-change`) that lock subagents to an explicit writable-file allowlist and `<=15`-line evidence summary.
 
 ### Pillar 4 · Dual-Layer Cross-CLI Shared Memory
@@ -227,13 +229,13 @@ All core gate scripts and hooks default to **English** (`GATES_LANG=en`) and nat
 
 ## Tested Like Production
 
-Zero external test frameworks required. Four self-contained test suites (130+ assertions) mock rate-limit failovers, `exit 0` malformed responses, forged SHA review files, `DEFAULT_BRANCH` spoofing, detached remote HEADs, dual-process mutex contention, linked worktree hook chaining, recursion guards, and `flock` CSV escaping:
+Zero external test frameworks required. Four self-contained test suites (150+ assertions) mock rate-limit failovers, `exit 0` malformed responses, forged SHA/executor review files, `DEFAULT_BRANCH` spoofing, `main` vs `master` auto-detection, `init-workflow.sh` backups & `.git/hooks` chaining, `$BASE_REF` anti-tamper extraction, `task-finish.sh` 7-precondition cleanup, dual-process mutex contention, and `flock` CSV escaping:
 
 ```bash
-bash tests/test_workflow_gates.sh    # 88 assertions (risk, design-review, review, pre-push, check-pr-body, en/zh)
-bash tests/test_post_commit_hook.sh  # 19 assertions (_forward_local 13 hooks, worktrees, recursion guards)
-bash tests/test_task_worktree.sh     # 13 assertions (parallel worktrees, overwrite protection, --base)
-bash tests/test_record_metrics.sh    # 10 assertions (en/zh headers, flock dedup, RFC-4180 CSV escaping)
+bash tests/test_workflow_gates.sh    # risk, design-review, review, pre-push, init-workflow, BASE_REF, en/zh
+bash tests/test_post_commit_hook.sh  # _forward_local 13 hooks, worktrees, recursion guards
+bash tests/test_task_worktree.sh     # task-start, task-list & task-finish 7 preconditions on main/master
+bash tests/test_record_metrics.sh    # first-commit CI, --defects backfill, flock dedup, RFC-4180 CSV escaping
 ```
 
 ## License

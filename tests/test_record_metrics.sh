@@ -29,6 +29,10 @@ cat > "$MOCK_BIN/gh" <<'EOF'
 if [ "${MOCK_GH_FAIL:-0}" = "1" ]; then
   exit 1
 fi
+if [ "${1:-}" = "api" ] && [ -n "${MOCK_FIRST_CHECKS_JSON:-}" ]; then
+  printf '%s\n' "${MOCK_FIRST_CHECKS_JSON}"
+  exit 0
+fi
 printf '%s\n' "${MOCK_GH_JSON:-}"
 EOF
 chmod +x "$MOCK_BIN/gh"
@@ -67,7 +71,9 @@ export MOCK_GH_JSON='{
   ]
 }'
 
+export MOCK_FIRST_CHECKS_JSON='{"check_runs":[{"name":"ci","conclusion":"SUCCESS"}]}'
 (cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/payment-guard" --file "$CSV_FILE")
+unset MOCK_FIRST_CHECKS_JSON
 assert_eq "CSV file created" "yes" "$([ -f "$CSV_FILE" ] && echo yes || echo no)"
 assert_eq "Total lines = 2 (header + 1)" "2" "$(wc -l < "$CSV_FILE" | tr -d ' ')"
 assert_eq "Header matches" "$HEADER" "$(sed -n '1p' "$CSV_FILE")"
@@ -128,6 +134,50 @@ fail_out="$(cd "$WORK_REPO" && env -u GATES_LANG MOCK_GH_FAIL=1 bash "$SCRIPT" "
 assert_eq "gh failure degrades gracefully to N/A" \
   "N/A,feat/gh-down,N/A,low,Exempt,0,N/A,N/A,0" \
   "$fail_out"
+
+echo "=== Case 5: True first-commit CI failure detection & --defects backfill ==="
+export MOCK_GH_JSON='{
+  "number": 105,
+  "mergedAt": "2026-12-08T14:00:00Z",
+  "headRefOid": "5555555555555555555555555555555555555555",
+  "commits": [
+    {"oid": "5555555555555555555555555555555555555550", "messageHeadline": "feat: initial broken push"},
+    {"oid": "5555555555555555555555555555555555555555", "messageHeadline": "fix: review & ci fix"}
+  ],
+  "statusCheckRollup": [
+    {"name": "ci", "conclusion": "SUCCESS"}
+  ]
+}'
+export MOCK_FIRST_CHECKS_JSON='{
+  "total_count": 1,
+  "check_runs": [
+    {"name": "ci", "conclusion": "FAILURE"}
+  ]
+}'
+(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/first-ci-failed" --file "$CSV_FILE")
+unset MOCK_FIRST_CHECKS_JSON
+assert_eq "ci_first_pass records false when first commit failed CI despite final SUCCESS" \
+  "2026-12-08T14:00:00Z,feat/first-ci-failed,105,low,Exempt,0,false,1,0" \
+  "$(sed -n '4p' "$CSV_FILE")"
+
+(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/first-ci-failed" --pr 105 --defects 2 --file "$CSV_FILE")
+assert_eq "--defects updates post_merge_defects in-place without adding duplicate row" \
+  "4" "$(wc -l < "$CSV_FILE" | tr -d ' ')"
+assert_eq "post_merge_defects updated to 2 on PR #105" \
+  "2026-12-08T14:00:00Z,feat/first-ci-failed,105,low,Exempt,0,false,1,2" \
+  "$(sed -n '4p' "$CSV_FILE")"
+
+export MOCK_GH_JSON='{
+  "number": 106,
+  "mergedAt": "2026-12-08T15:00:00Z",
+  "headRefOid": "6666666666666666666666666666666666666666",
+  "commits": [{"oid": "6666666666666666666666666666666666666666", "messageHeadline": "feat: pending check"}],
+  "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}, {"name": "e2e", "state": "IN_PROGRESS"}]
+}'
+pending_out="$(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/pending-ci" --dry-run)"
+assert_eq "SUCCESS + IN_PROGRESS evaluates to N/A rather than false positive true" \
+  "2026-12-08T15:00:00Z,feat/pending-ci,106,low,Exempt,0,N/A,0,0" \
+  "$pending_out"
 
 echo "=== Summary: PASS=$PASS FAIL=$FAIL ==="
 [ "$FAIL" -eq 0 ]

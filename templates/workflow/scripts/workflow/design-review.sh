@@ -12,12 +12,15 @@
 #   FORCE_REVIEW_LIMIT=1 ...       人工破例放行超过 MAX_DESIGN_ROUNDS（默认 2）轮
 set -euo pipefail
 
+GATES_LANG="${GATES_LANG:-en}"
+msg() { [ "$GATES_LANG" = "zh" ] && printf '%s' "$2" || printf '%s' "$1"; }
+
 digest_arg=""
 slug_arg=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --slug)
-      slug_arg="${2:?--slug 需要参数}"
+      slug_arg="${2:?$(msg "--slug requires a value" "--slug 需要参数")}"
       shift 2
       ;;
     -h|--help)
@@ -25,11 +28,11 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     -*)
-      echo "❌ 未知参数：$1" >&2
+      echo "❌ $(msg "Unknown argument: $1" "未知参数：$1")" >&2
       exit 1
       ;;
     *)
-      [ -z "$digest_arg" ] || { echo "❌ 只能指定一个设计审核单文件（多余参数：$1）" >&2; exit 1; }
+      [ -z "$digest_arg" ] || { echo "❌ $(msg "Only one design digest file allowed (extra: $1)" "只能指定一个设计审核单文件（多余参数：$1）")" >&2; exit 1; }
       digest_arg="$1"
       shift
       ;;
@@ -37,7 +40,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$digest_arg" ]; then
-  echo "❌ 用法：scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>]" >&2
+  echo "❌ $(msg "Usage: scripts/workflow/design-review.sh <digest.md> [--slug <id>]" "用法：scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>]")" >&2
   exit 1
 fi
 
@@ -56,7 +59,7 @@ abs_path() {
 
 digest_file="$(abs_path "$digest_arg" 2>/dev/null || true)"
 if [ -z "$digest_file" ] || [ ! -f "$digest_file" ]; then
-  echo "❌ 设计审核单不存在：${digest_arg}" >&2
+  echo "❌ $(msg "Design digest file not found: ${digest_arg}" "设计审核单不存在：${digest_arg}")" >&2
   exit 1
 fi
 
@@ -67,8 +70,6 @@ fi
 max_rounds="${MAX_DESIGN_ROUNDS:-2}"
 max_lines="${MAX_DESIGN_LINES:-120}"
 max_bytes="${MAX_DESIGN_BYTES:-6144}"
-GATES_LANG="${GATES_LANG:-en}"
-msg() { [ "$GATES_LANG" = "zh" ] && printf '%s' "$2" || printf '%s' "$1"; }
 
 hash_str() {
   if command -v shasum >/dev/null 2>&1; then
@@ -123,7 +124,7 @@ usage_log=".review/usage.log"
 
 # 原子互斥锁：防并发执行突破轮次上限或写乱快照（获锁后立即注册清理 trap，防 mktemp 失败残留死锁）
 if ! mkdir "$lock_dir" 2>/dev/null; then
-  echo "❌ 设计方案 ${slug_key} 正在另一进程中审核（锁：${lock_dir}），禁止并发重跑" >&2
+  echo "❌ $(msg "Design plan '${slug_key}' is already under review in another process (lock: ${lock_dir}); concurrent runs are blocked" "设计方案 ${slug_key} 正在另一进程中审核（锁：${lock_dir}），禁止并发重跑")" >&2
   exit 1
 fi
 tmp=""
@@ -147,14 +148,14 @@ lines="$(awk 'END{print NR+0}' "$reviewed_copy")"
 bytes="$(wc -c < "$reviewed_copy" | tr -d ' ')"
 
 if [ "$bytes" -eq 0 ]; then
-  echo "❌ 设计审核单为空：${digest_arg}" >&2
+  echo "❌ $(msg "Design digest is empty: ${digest_arg}" "设计审核单为空：${digest_arg}")" >&2
   exit 1
 fi
 
 # 1. 输入体积硬拦截（防直接喂入整份长方案）
 if [ "${ALLOW_LARGE_DESIGN:-0}" != 1 ] && { [ "$lines" -gt "$max_lines" ] || [ "$bytes" -gt "$max_bytes" ]; }; then
-  echo "❌ 设计审核单超限（${lines} 行 / ${bytes} 字节 > 上限 ${max_lines} 行 / ${max_bytes} 字节），已拦截以防烧干额度。" >&2
-  echo "   请先提炼 ≤${max_lines} 行（≤${max_bytes} 字节）《设计审核单》，确需破例请显式执行 ALLOW_LARGE_DESIGN=1" >&2
+  echo "❌ $(msg "Design digest exceeds size cap (${lines} lines / ${bytes} bytes > cap ${max_lines} lines / ${max_bytes} bytes); blocked to protect quota." "设计审核单超限（${lines} 行 / ${bytes} 字节 > 上限 ${max_lines} 行 / ${max_bytes} 字节），已拦截以防烧干额度。")" >&2
+  echo "   $(msg "Distill to <=${max_lines} lines (<=${max_bytes} bytes), or pass ALLOW_LARGE_DESIGN=1 explicitly." "请先提炼 ≤${max_lines} 行（≤${max_bytes} 字节）《设计审核单》，确需破例请显式执行 ALLOW_LARGE_DESIGN=1")" >&2
   exit 7
 fi
 
@@ -186,8 +187,8 @@ fi
 
 # 3. 同方案轮次硬熔断（默认上限 2 轮，超限严格交用户裁决）
 if [ "$rounds" -ge "$max_rounds" ] && [ "${FORCE_REVIEW_LIMIT:-0}" != 1 ]; then
-  echo "❌ 已达设计方案 ${slug_key} 审核上限（${rounds}/${max_rounds} 轮），拒绝继续调用 Codex/Claude。" >&2
-  echo "   按宪法规定超限须交用户裁决（严禁自动重试或伪造通过记录；确需人工破例请显式执行 FORCE_REVIEW_LIMIT=1）" >&2
+  echo "❌ $(msg "Design review cap reached for '${slug_key}' (${rounds}/${max_rounds} rounds); refusing further Codex/Claude calls." "已达设计方案 ${slug_key} 审核上限（${rounds}/${max_rounds} 轮），拒绝继续调用 Codex/Claude。")" >&2
+  echo "   $(msg "Escalate to the user (do not retry or forge PASS; pass FORCE_REVIEW_LIMIT=1 manually to override)." "按宪法规定超限须交用户裁决（严禁自动重试或伪造通过记录；确需人工破例请显式执行 FORCE_REVIEW_LIMIT=1）")" >&2
   exit 6
 fi
 
@@ -201,17 +202,17 @@ if [ "$rounds" -ge 1 ] && [ "${FULL_REVIEW:-0}" != 1 ] && [ "${FORCE:-0}" != 1 ]
   diff_rc=0
   git diff --no-index --unified=3 -- "$prev_snapshot" "$reviewed_copy" > "$stdin_tmp" || diff_rc=$?
   if [ "$diff_rc" -gt 1 ]; then
-    echo "❌ 生成设计审核单增量 diff 失败（exit=${diff_rc}）" >&2
+    echo "❌ $(msg "Failed to compute incremental diff for design digest (exit=${diff_rc})" "生成设计审核单增量 diff 失败（exit=${diff_rc}）")" >&2
     exit 2
   fi
   send_lines="$(awk 'END{print NR+0}' "$stdin_tmp")"
   send_bytes="$(wc -c < "$stdin_tmp" | tr -d ' ')"
   if [ "$diff_rc" -eq 0 ] || [ "$send_bytes" -eq 0 ]; then
-    echo "❌ 设计审核单与上轮快照无实质差异，请先将阻断项改入方案再复审" >&2
+    echo "❌ $(msg "Design digest has no diff from previous snapshot; apply fixes first" "设计审核单与上轮快照无实质差异，请先将阻断项改入方案再复审")" >&2
     exit 1
   fi
   if [ "${ALLOW_LARGE_DESIGN:-0}" != 1 ] && { [ "$send_lines" -gt "$max_lines" ] || [ "$send_bytes" -gt "$max_bytes" ]; }; then
-    echo "❌ 增量复审 diff 超限（${send_lines} 行 / ${send_bytes} 字节 > 上限 ${max_lines} 行 / ${max_bytes} 字节），请精简修订内容或传 ALLOW_LARGE_DESIGN=1" >&2
+    echo "❌ $(msg "Incremental diff exceeds cap (${send_lines} lines / ${send_bytes} bytes > ${max_lines} lines / ${max_bytes} bytes); trim edits or pass ALLOW_LARGE_DESIGN=1" "增量复审 diff 超限（${send_lines} 行 / ${send_bytes} 字节 > 上限 ${max_lines} 行 / ${max_bytes} 字节），请精简修订内容或传 ALLOW_LARGE_DESIGN=1")" >&2
     exit 7
   fi
   mode="incr"
@@ -268,7 +269,7 @@ parse_verdict() {
 }
 
 next_round=$((rounds + 1))
-echo "🔍 开始设计审核第 ${next_round}/${max_rounds} 轮（方案：${slug_key}，模式：${mode}，输入：${send_lines} 行 / ${send_bytes} 字节，强度：${effort}）"
+echo "🔍 $(msg "Starting design review round ${next_round}/${max_rounds} (plan: ${slug_key}, mode: ${mode}, input: ${send_lines} lines / ${send_bytes} bytes, effort: ${effort})" "开始设计审核第 ${next_round}/${max_rounds} 轮（方案：${slug_key}，模式：${mode}，输入：${send_lines} 行 / ${send_bytes} 字节，强度：${effort}）")"
 
 claude_model="${CLAUDE_REVIEW_MODEL:-sonnet}"
 executor=""; verdict=""
@@ -289,7 +290,7 @@ printf '%s | type=design | branch=%s | slug=%s | round=%s/%s | mode=%s | sha=%s 
   >> "$usage_log"
 
 if [ -z "$executor" ]; then
-  echo "❌ Codex 与 Claude Code 均异常或未给出有效结论：可按回退链由 agy 独立复核并写入 ${out}（首行：审核执行方：agy 独立复核（均异常），第 2 行：摘要指纹：${digest_sha}，第 4 行：结论：通过）" >&2
+  echo "❌ $(msg "Both Codex and Claude Code failed or returned no valid verdict. Perform an independent review against .workflow/review-rules.txt first; write ${out} (line 1: 'Executor: Independent review (both failed)', line 2: 'Digest SHA: ${digest_sha}', line 4: 'Verdict: PASS' ONLY if zero blockers exist, otherwise 'Verdict: BLOCK')." "Codex 与 Claude Code 均异常或未给出有效结论：请按 .workflow/review-rules.txt 逐项独立复核后再写入 ${out}（首行：审核执行方：agy 独立复核（均异常），第 2 行：摘要指纹：${digest_sha}；仅确认无阻断项时第 4 行写「结论：通过」，否则写「结论：阻塞」）")" >&2
   exit 3
 fi
 

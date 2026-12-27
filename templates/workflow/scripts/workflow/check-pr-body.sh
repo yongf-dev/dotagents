@@ -12,7 +12,7 @@ files="$(changed_files HEAD)"
 risk_out="$(scripts/workflow/risk.sh --head HEAD)"
 risk="${risk_out%%$'\n'*}"
 fail=0
-err() { echo "❌ PR 描述：$*" >&2; fail=1; }
+err() { echo "❌ $(msg "PR body: $*" "PR 描述：$*")" >&2; fail=1; }
 checked() { grep -qE "^[[:space:]]*- \[[xX]\] $1" <<< "$body"; }
 
 EXECUTORS=('Codex' 'Claude Code（Codex 回退）' 'Claude Code (Codex fallback)' 'agy 独立复核（均异常）' 'Independent review (both failed)' '免审（低风险小改/纯文档）' 'Exempt (low-risk/docs)')
@@ -44,8 +44,8 @@ if [ -f "$PR_CHECKS_CONF" ]; then
     skip_prefix="$(printf '%s' "$skip_prefix" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     label="$(printf '%s' "$label" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     if grep -qE "$pat" <<< "$files"; then
-      checked "$checkbox" || grep -qE "\[$skip_prefix：[^]]+\]" <<< "$body" \
-        || err "$label，须勾选「$checkbox」或写明 [$skip_prefix：原因]"
+      checked "$checkbox" || grep -qE "\[$skip_prefix[:：][[:space:]]*[^]]+\]" <<< "$body" \
+        || err "$(msg "$label: check '$checkbox' or note [$skip_prefix: reason]" "$label，须勾选「$checkbox」或写明 [$skip_prefix：原因]")"
     fi
   done < "$PR_CHECKS_CONF"
 fi

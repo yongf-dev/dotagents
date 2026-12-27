@@ -4,7 +4,7 @@
 
 **面向 Codex、Claude Code 与 Google Antigravity (`agy`) 的统一技能总线、防漂移规则同步、fail-closed 机器门禁与高信噪比双层记忆体系。**
 
-[![Test Suites](https://img.shields.io/badge/tests-130%2B_assertions_passing-brightgreen)](#生产级全路径单测)
+[![Test Suites](https://img.shields.io/badge/tests-150%2B_assertions_passing-brightgreen)](#生产级全路径单测)
 [![Runtime Dependencies](https://img.shields.io/badge/dependencies-0_(Bash_%2B_Git)-blue)](#60-秒快速上手)
 [![Supported CLIs](https://img.shields.io/badge/CLIs-Codex_%7C_Claude_Code_%7C_Antigravity-purple)](#支柱-1--三端统一规则与技能总线)
 [![i18n](https://img.shields.io/badge/GATES__LANG-en_%7C_zh-orange)](#中英双语门禁切换gates_lang)
@@ -97,7 +97,7 @@ $ DEFAULT_BRANCH=feat/wallet git push origin HEAD:master
 
 ## 基准实测：每一条规则都有实测数据支撑
 
-我们在预埋了**重入死锁、逐件退款精度尾差、缺少鉴权、破坏性 `DROP COLUMN` 迁移及烂命名/缺注释干扰项**的靶场仓库上，直接采集 CLI 原始 JSONL Token 账单做了严格对照测试：
+我们在预埋了**重入死锁、逐件退款精度尾差、缺少鉴权、破坏性 `DROP COLUMN` 迁移及烂命名/缺注释干扰项**的靶场仓库上，直接采集 CLI 原始 JSONL Token 账单做了严格对照测试（完整实验构造、逐轮 JSONL Token 分项账单与零成本本地复现方法见 [`docs/benchmark.md`](./docs/benchmark.md)）：
 
 | 实验组配置 | 审核端 Shell 调用 | 输入 Token | 耗时 | 核心硬伤检出 (`4/4`) | 隐蔽跨文件死锁 (`locks.py`) | 命名/注释噪声误报 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -147,9 +147,9 @@ cd ~/dotagents
 可选：安装 SHA-256 锁版第三方技能包（`superpowers` / `grill-me` / `ponytail` 含跨端兼容补丁）或物理冷归档低频重叠 Skill：
 
 ```bash
-./codex/install-locked-skills.sh
-python3 scripts/skill-archive.py          # 默认 dry-run 预览可归档技能
-python3 scripts/skill-archive.py --apply  # 移入 skills-archive/ 释放常驻上下文
+./codex/install-locked-skills.sh              # 安装至 Codex 并自动将子技能软链广播至 Antigravity 与 Claude
+python3 scripts/skill-archive.py --cli all    # 默认 dry-run 预览三端可归档技能
+python3 scripts/skill-archive.py --cli all --apply  # 移入 skills-archive/ 释放常驻上下文
 ```
 
 ---
@@ -167,17 +167,19 @@ python3 scripts/skill-archive.py --apply  # 移入 skills-archive/ 释放常驻�
   - 体积硬门槛（设计单 `≤120 行 / 6KB`，代码 diff `≤2000 行`）；
   - 首轮仅在命中 `.workflow/risk-paths.txt` 时自动升为 `effort=medium`，普通多文件与第 2+ 轮增量复审均保持 `effort=low`；
   - 未改重跑 0 调用拦截（`exit 1`）、原子目录互斥锁（`.review/.lock-*`）、硬熔断上限（设计 2 轮 / 代码 3 轮，`exit 6` 交人裁决）、`.review/usage.log` 完整台账。
-- **`pre-push.sh` & 防自改规则的 `pr-checklist.yml`**：
-  - `pre-push.sh` 入口强制 `unset DEFAULT_BRANCH`，按本地配置或远端 `HEAD` 符号引用解析主干（非空远端无法确认时 **fail-closed 拒绝推送**），拦截高危直推并核验 `.review/<sha>.md` 指纹与 `make verify`；
-  - `pr-checklist.yml` 在 CI 中通过 `git show "$BASE_REF:..."` **从目标主干提取受信任的裁判脚本与高危路径表到临时沙盒运行**，防止 Agent 在 PR 里篡改门禁放自己过关。
+- **`pre-push.sh` & 基线提取防自改的 `pr-checklist.yml`**：
+  - 全套脚本通过 `lib.sh` 统一自动识别默认主干（`workflow.defaultBranch` → `origin/HEAD` → `main` / `master`），原生兼容 `main` 与 `master` 仓库；
+  - `pre-push.sh` 入口强制 `unset DEFAULT_BRANCH`，交叉核验本地配置与远端 `HEAD` 符号引用（不一致或无法确认时 **fail-closed 拒绝推送**），拦截高危直推并核验 `.review/<sha>.md` 指纹、严格执行方白名单与 `make verify`；
+  - `pr-checklist.yml` 在 CI 中通过 `git show "$BASE_REF:..."` **从目标主干提取受信任的裁判脚本与高危路径表到临时沙盒运行**，防止 Agent 在 PR 里篡改门禁脚本放自己过关；
+  - **威胁模型边界说明**：`dotagents` 定位为 **AI Agent 工程约束底座**（防范本机/沙箱内 Agent 忘规则、跳审核、`exit 0` 限流假通过及顺手改弱门禁脚本），而非防范拥有仓库直推权限的人类恶意绕过（`--no-verify`）。`.review/<sha>.md` 保持 gitignore 以避免“提交后 commit SHA 改变”的死锁；建议配合 `.github/CODEOWNERS`（锁住 `/.github/workflows/`）与 GitHub Branch Protection 必过检查，防止 PR 直接修改 workflow YAML 自身。
 
 ### 支柱 3 · 并行 Worktree、效能度量与开箱即用技能
 - **多 Agent 并行生命周期（`task-start.sh` / `task-list.sh` / `task-finish.sh`）**：
   - `task-start.sh` 自动建立 `../<repo>-wt/<type>-<name>` 隔离目录并带防覆盖保护；
   - `task-finish.sh` 拒绝盲跑 `--delete-branch` 或 `-D`，严格核验 **7 项安全前提**（PR 已 `MERGED`、目标主干一致、worktree 干净、本地/远端 SHA 与 PR HEAD 一致、无下游依赖 PR、主仓干净可快进），再用 `--force-with-lease` 原子删远端分支。
-- **D10 研发效能 CSV 台账（`record-metrics.sh`）**：合并收尾时通过 `fcntl.flock` 幂等记录风险级、审核执行方、审核轮数、CI 一次通过率与返工提交数到 `.workflow/metrics.csv`。
+- **D10 研发效能 CSV 台账（`record-metrics.sh`）**：合并收尾时通过 `fcntl.flock` 幂等记录风险级、审核执行方、审核轮数、真实首提 CI 通过率（核查首个 commit 的 check-runs）与返工提交数到 `.workflow/metrics.csv`，并支持 `--defects <n>` 事后原地回填线上缺陷数。
 - **内置 2 款零耦合王牌技能**：
-  - **`skills/ui-layout-audit`**：**零外部依赖**真实浏览器多视口布局审计工具（基于 Node 22+ 原生 WebSocket 直连本地 Chrome CDP，免装 Playwright/Puppeteer）。一次扫描 `1440x900`、`1024x768`、`768x1024`、`390x844` 四个视口的 **7 类渲染硬伤**：单行按钮/表头折行、Canvas 实测输入框文字截断、祖先容器裁剪、元素包围盒重叠遮挡、弹窗底部掉出首屏、**表格列宽分摊畸形（`col_width_skew`）**及移动端触控热区过小。
+  - **`skills/ui-layout-audit`**：**零外部依赖**真实浏览器多视口布局审计工具（基于 Node 22+ 原生 WebSocket 直连 macOS / Linux 本地 Chrome 或 Chromium CDP，免装 Playwright/Puppeteer）。一次扫描 `1440x900`、`1024x768`、`768x1024`、`390x844` 四个视口的 **7 类渲染硬伤**：单行按钮/表头折行、Canvas 实测输入框文字截断、祖先容器裁剪、元素包围盒重叠遮挡、弹窗底部掉出首屏、**表格列宽分摊畸形（`col_width_skew`）**及移动端触控热区过小。
   - **`skills/dispatch-templates`**：跨 CLI / 子 Agent 标准化「五要素」派单简报模板（`/feature`、`/bugfix`、`/high-risk-change`），锁死可写文件白名单与 `≤15 行` 证据回报上限。
 
 ### 支柱 4 · 双层高信噪比跨 CLI 记忆
@@ -226,13 +228,13 @@ python3 scripts/skill-archive.py --apply  # 移入 skills-archive/ 释放常驻�
 
 ## 生产级全路径单测
 
-无需安装任何第三方测试框架，4 套独立测试套件（共 **130+ 条断言**）完整模拟限流回退、`exit 0` 异常文本、伪造 SHA 审核文件、伪造 `DEFAULT_BRANCH` 环境变量、detached HEAD 远端、双进程并发抢锁、worktree 钩子链式透传、防递归死循环及 `flock` CSV 转义：
+无需安装任何第三方测试框架，4 套独立测试套件（共 **150+ 条断言**）完整模拟限流回退、`exit 0` 异常文本、伪造 SHA/执行方审核文件、伪造 `DEFAULT_BRANCH` 环境变量、`main`/`master` 自动识别、`init-workflow.sh` 覆盖备份与 `.git/hooks` 透传、`$BASE_REF` 基线防篡改提取、`task-finish.sh` 7 道安全核验、双进程并发抢锁及 `flock` CSV 转义：
 
 ```bash
-bash tests/test_workflow_gates.sh    # 88 条断言（risk / design-review / review / pre-push / check-pr-body / 中英双语）
-bash tests/test_post_commit_hook.sh  # 19 条断言（_forward_local 13 钩子透传 / worktree / 双重防递归）
-bash tests/test_task_worktree.sh     # 13 条断言（并行 worktree 创建 / 防覆盖 / --base 继承）
-bash tests/test_record_metrics.sh    # 10 条断言（中英记录头解析 / flock 幂等去重 / RFC-4180 CSV 转义）
+bash tests/test_workflow_gates.sh    # risk / design-review / review / pre-push / init-workflow / BASE_REF / 中英双语
+bash tests/test_post_commit_hook.sh  # _forward_local 13 钩子透传 / worktree / 双重防递归
+bash tests/test_task_worktree.sh     # task-start / task-list / task-finish 7 道安全核验（main & master）
+bash tests/test_record_metrics.sh    # 首提 CI 检测 / --defects 原地回填 / flock 幂等去重 / RFC-4180 CSV 转义
 ```
 
 ## License

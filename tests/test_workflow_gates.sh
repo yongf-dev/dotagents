@@ -568,6 +568,123 @@ assert_contains "check-pr-body.sh passes in English mode" "Risk level: high" "$e
 en_pr_bad="$(env -u GATES_LANG PR_BODY="- [x] Exempt (low-risk/docs)" scripts/workflow/check-pr-body.sh 2>&1 || true)"
 assert_contains "check-pr-body.sh blocks exempt high-risk PR in English mode" "cannot be marked exempt" "$en_pr_bad"
 
+# Verify zero Chinese characters leak in default English error messages (exit 3 & pre-push)
+rm -rf .review
+en_exit3_out="$(env -u GATES_LANG PATH="$FAKE_BIN:$PATH" MOCK_CODEX_MODE="exit1" MOCK_CLAUDE_MODE="fail" scripts/workflow/review.sh 2>&1 || true)"
+assert_contains "English exit 3 warns ONLY if zero blockers exist" "ONLY if zero blockers exist" "$en_exit3_out"
+en_cjk_leak="$(printf '%s' "$en_exit3_out" | python3 -c 'import re,sys; print(len(re.findall(r"[\u4e00-\u9fff]", sys.stdin.read())))')"
+assert_eq "Zero CJK characters in default English exit 3 output" "0" "$en_cjk_leak"
+
+# Test strict executor allowlist in pre-push.sh (rejects forged unknown executor)
+sha_en="$(git rev-parse HEAD)"
+mkdir -p .review
+cat > ".review/${sha_en}.md" <<EOF
+Executor: RandomForgedBot
+Commit: ${sha_en}
+Risk: high
+Verdict: PASS
+EOF
+set +e
+forged_push_out="$(env -u GATES_LANG git push -u origin feat/en-mode 2>&1)"
+forged_push_rc=$?
+set -e
+assert_eq "pre-push.sh rejects unknown forged Executor name" "1" "$((forged_push_rc != 0 ? 1 : 0))"
+assert_contains "pre-push.sh forged executor error in English" "Missing valid passing review record" "$forged_push_out"
+
+# Test WORKFLOW_DIR env spoofing cannot bypass risk-paths.txt in pre-push.sh
+mkdir -p "$TMP_DIR/fake_wf"
+: > "$TMP_DIR/fake_wf/risk-paths.txt"
+rm -rf .review
+set +e
+wf_spoof_out="$(env -u GATES_LANG WORKFLOW_DIR="$TMP_DIR/fake_wf" git push -u origin feat/en-mode 2>&1)"
+wf_spoof_rc=$?
+set -e
+assert_eq "pre-push.sh unsets forged WORKFLOW_DIR env var" "1" "$((wf_spoof_rc != 0 ? 1 : 0))"
+
+# ============================================================================
+echo "=== Suite 6: 'main' default branch auto-detection, init-workflow safety & BASE_REF anti-tamper ==="
+git init --bare -b main "$TMP_DIR/main_origin.git" >/dev/null 2>&1
+git clone "$TMP_DIR/main_origin.git" "$TMP_DIR/main_repo" >/dev/null 2>&1
+cd "$TMP_DIR/main_repo"
+git config user.name "Main Tester"
+git config user.email "main@example.com"
+
+# Pre-populate a legacy .git/hooks/pre-push (simulating git-lfs) and an existing pr-checklist.yml
+mkdir -p .git/hooks .github/workflows
+cat > .git/hooks/pre-push <<EOF
+#!/usr/bin/env bash
+cat > "$TMP_DIR/legacy_pre_push_stdin.txt"
+echo "LEGACY_HOOK_RAN"
+EOF
+chmod +x .git/hooks/pre-push
+echo "# custom prior workflow" > .github/workflows/pr-checklist.yml
+
+env -u GATES_LANG bash "$REPO_ROOT/scripts/init-workflow.sh" "$TMP_DIR/main_repo" >/dev/null
+
+# 6.1 init-workflow.sh backed up pre-existing pr-checklist.yml, added .ai-memory.md to .gitignore, and created fail-closed Makefile
+backup_count="$(find .workflow/backups -name "pr-checklist.yml" 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "init-workflow.sh backs up pre-existing pr-checklist.yml" "1" "$backup_count"
+assert_eq ".gitignore contains .ai-memory.md" "1" "$(grep -cxF '.ai-memory.md' .gitignore)"
+assert_eq ".gitignore contains .workflow/backups/" "1" "$(grep -cxF '.workflow/backups/' .gitignore)"
+
+set +e
+skel_verify_out="$(make verify 2>&1)"
+skel_verify_rc=$?
+set -e
+assert_eq "Skeleton Makefile 'make verify' fails closed (exit 1) until configured" "1" "$((skel_verify_rc != 0 ? 1 : 0))"
+assert_contains "Skeleton Makefile prompts user to configure make verify" "Configure 'make verify'" "$skel_verify_out"
+
+# Replace skeleton verify with real check and verify .ai-memory.md does not dirty working tree on push to 'main'
+cat > Makefile <<'EOF'
+.PHONY: verify risk review
+verify:
+	@echo "MAIN_VERIFY_OK"
+risk:
+	@scripts/workflow/risk.sh
+review:
+	@scripts/workflow/review.sh
+EOF
+echo "# local project memory" > .ai-memory.md
+mkdir -p src
+echo "a = 1" > src/index.ts
+git add .gitignore .workflow .github .githooks scripts Makefile src/index.ts
+git commit -m "chore: bootstrap main repo" >/dev/null
+
+main_push_out="$(env -u GATES_LANG git push -u origin main 2>&1)"
+assert_eq ".workflow/backups/ was NOT tracked in git commit" "0" "$(git ls-files .workflow/backups | wc -l | tr -d ' ')"
+assert_contains "Legacy .git/hooks/pre-push chained & executed" "LEGACY_HOOK_RAN" "$main_push_out"
+assert_contains "Legacy .git/hooks/pre-push received push refs on stdin" "refs/heads/main" "$(cat "$TMP_DIR/legacy_pre_push_stdin.txt")"
+assert_contains "Empty remote initialized 'main' (not master) with .ai-memory.md ignored" "MAIN_VERIFY_OK" "$main_push_out"
+
+# 6.2 On a 'main' repo, risk.sh and task-start.sh automatically resolve origin/main without workflow.defaultBranch
+git checkout -qb feat/on-main origin/main
+echo "a = 2" > src/index.ts
+git add src/index.ts && git commit -m "feat: small change on main repo" >/dev/null
+main_risk="$(env -u GATES_LANG scripts/workflow/risk.sh --head HEAD)"
+assert_eq "risk.sh auto-detects origin/main baseline without config" "low" "${main_risk%%$'\n'*}"
+
+# 6.3 Simulate pr-checklist.yml BASE_REF anti-tamper extraction against an adversarial PR branch
+git checkout -qb feat/tamper-gates origin/main
+echo "exit 0" > scripts/workflow/check-pr-body.sh
+: > .workflow/risk-paths.txt
+git add scripts/workflow/check-pr-body.sh .workflow/risk-paths.txt
+git commit -m "evil: neuter gate scripts in PR" >/dev/null
+
+tamper_tmp="$(mktemp -d "$TMP_DIR/ci-base-extract.XXXXXX")"
+mkdir -p "$tamper_tmp/.workflow"
+git show "origin/main:scripts/workflow/lib.sh" > "$tamper_tmp/lib.sh"
+git show "origin/main:scripts/workflow/risk.sh" > "$tamper_tmp/risk.sh"
+git show "origin/main:scripts/workflow/check-pr-body.sh" > "$tamper_tmp/check-pr-body.sh"
+git show "origin/main:.workflow/risk-paths.txt" > "$tamper_tmp/.workflow/risk-paths.txt"
+chmod +x "$tamper_tmp/"*.sh
+sed -i.bak "s#scripts/workflow/lib\.sh#$tamper_tmp/lib.sh#g; s#scripts/workflow/risk\.sh#$tamper_tmp/risk.sh#g" "$tamper_tmp/risk.sh" "$tamper_tmp/check-pr-body.sh"
+set +e
+tamper_ci_out="$(env -u GATES_LANG BASE_REF="origin/main" PR_BODY="- [x] Exempt (low-risk/docs)" WORKFLOW_DIR="$tamper_tmp/.workflow" bash "$tamper_tmp/check-pr-body.sh" 2>&1)"
+tamper_ci_rc=$?
+set -e
+assert_eq "BASE_REF-extracted CI blocks PR that neutered check-pr-body.sh & risk-paths.txt" "1" "$((tamper_ci_rc != 0 ? 1 : 0))"
+assert_contains "BASE_REF-extracted CI still classifies tampered workflow scripts as risk=high" "cannot be marked exempt" "$tamper_ci_out"
+
 echo ""
 echo "Summary: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   checklist:
-    name: PR 描述勾选项与改动范围一致
+    name: PR Checklist & Risk Alignment
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout
@@ -21,11 +21,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check PR body
+      - name: Check PR body against trusted BASE_REF rules
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_REF: origin/${{ github.base_ref }}
         run: |
+          # Note: pair with .github/CODEOWNERS on /.github/workflows/ + GitHub Branch Protection
+          # so pull_request workflows themselves require human review when modified.
+          if git cat-file -e "$BASE_REF:.github/workflows/pr-checklist.yml" 2>/dev/null \
+            && ! git diff --quiet "$BASE_REF" HEAD -- .github/workflows/pr-checklist.yml; then
+            echo "::warning file=.github/workflows/pr-checklist.yml::pr-checklist.yml was modified in this PR; verify workflow diff manually (protect /.github/workflows/ via CODEOWNERS)."
+          fi
           if git cat-file -e "$BASE_REF:scripts/workflow/check-pr-body.sh" 2>/dev/null; then
             tmp="$(mktemp -d)"
             trap 'rm -rf "$tmp"' EXIT

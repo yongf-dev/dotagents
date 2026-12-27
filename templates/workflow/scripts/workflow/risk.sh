@@ -8,10 +8,10 @@ cd "$(git rev-parse --show-toplevel)"
 . scripts/workflow/lib.sh
 
 head=""
-if [ "${1:-}" = "--head" ]; then head="${2:?--head 需要提交号}"; fi
+if [ "${1:-}" = "--head" ]; then head="${2:?$(msg "--head requires a revision" "--head 需要提交号")}"; fi
 
 RISK_FILE="${WORKFLOW_DIR:-.workflow}/risk-paths.txt"
-[ -f "$RISK_FILE" ] || { echo "❌ 缺少 $RISK_FILE" >&2; exit 2; }
+[ -f "$RISK_FILE" ] || { echo "❌ $(msg "Missing $RISK_FILE" "缺少 $RISK_FILE")" >&2; exit 2; }
 DOC_PATTERN='(\.md$|^docs/|^to-do/|^archive/)'
 NON_PROD_PATTERN='((^|/)(tests?|__tests__|__mocks__|__snapshots__|cypress|playwright|e2e)/|(^|/)test_[^/]+\.py$|(\.|_)(test|spec)\.[A-Za-z0-9]+$|\.snap$|(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|go\.sum|composer\.lock)$)'
 
@@ -28,7 +28,7 @@ while IFS= read -r pattern; do
   [ -z "$pattern" ] && continue
   rc=0
   hit="$(printf '%s\n' "$files" | grep -E "$pattern")" || rc=$?
-  [ "$rc" -le 1 ] || { echo "❌ $RISK_FILE 中正则无效：$pattern" >&2; exit 2; }
+  [ "$rc" -le 1 ] || { echo "❌ $(msg "Invalid regex in $RISK_FILE: $pattern" "$RISK_FILE 中正则无效：$pattern")" >&2; exit 2; }
   [ -n "$hit" ] && while IFS= read -r f; do reasons+=("$(msg "high-risk path: $f" "高危路径：$f")"); done <<< "$hit"
 done < "$RISK_FILE"
 

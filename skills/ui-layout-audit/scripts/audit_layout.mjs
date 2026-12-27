@@ -5,8 +5,8 @@
  *
  * Requires: Node 22+/24 (built-in fetch + WebSocket) and local Google Chrome / Chromium.
  */
-import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -522,6 +522,28 @@ export function auditStrictLayout(options = {}) {
 
 // ---------------- CLI Runner (Zero-dependency Chrome CDP) ----------------
 
+function detectChromeBin() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  const macCandidates = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  ];
+  for (const p of macCandidates) {
+    if (existsSync(p)) return p;
+  }
+  const pathCandidates = [
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+  ];
+  for (const bin of pathCandidates) {
+    const res = spawnSync("which", [bin], { encoding: "utf-8" });
+    if (res.status === 0 && res.stdout.trim()) return res.stdout.trim();
+  }
+  return macCandidates[0];
+}
+
 function parseCliArgs(argv) {
   const opts = {
     urls: [],
@@ -535,9 +557,7 @@ function parseCliArgs(argv) {
     checkTouch: false,
     strictTable: false,
     port: Number(process.env.CDP_PORT || 9239),
-    chromeBin:
-      process.env.CHROME_BIN ||
-      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    chromeBin: detectChromeBin(),
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -556,7 +576,9 @@ function parseCliArgs(argv) {
     else if (a === "--help" || a === "-h") {
       console.log(`Usage: node audit_layout.mjs --url <url> [--url <url2>] [--urls-file targets.json]
   [--viewports 1440x900,1024x768] [--scope "#modal"] [--ignore ".allow-wrap"]
-  [--check-touch] [--strict-table] [--cookie "sid=xxx"] [--spki <hash>] [--out-dir /tmp/ui_layout_audit]`);
+  [--check-touch] [--strict-table] [--cookie "sid=xxx"] [--spki <hash>]
+  [--chrome-bin <path>] [--port 9239] [--out-dir /tmp/ui_layout_audit]
+  Env overrides: CHROME_BIN, CDP_PORT`);
       process.exit(0);
     }
   }

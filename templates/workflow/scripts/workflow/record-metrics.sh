@@ -1,29 +1,39 @@
 #!/usr/bin/env bash
-# D10 度量闭环：记录合并 PR 的审核与 CI 指标到 CSV（默认 .workflow/metrics.csv）。
-# 用法：scripts/workflow/record-metrics.sh <branch> [--pr <num>] [--file <csv-path>] [--dry-run]
+# D10 Engineering Metrics Ledger: records merged PR review & CI metrics to CSV (default .workflow/metrics.csv).
+# Usage: scripts/workflow/record-metrics.sh <branch> [--pr <num>] [--file <csv-path>] [--defects <n>] [--dry-run]
 set -euo pipefail
+
+GATES_LANG="${GATES_LANG:-en}"
+msg() { [ "$GATES_LANG" = "zh" ] && printf '%s' "$2" || printf '%s' "$1"; }
 
 HEADER="merged_at,branch,pr_number,risk,review_executor,review_rounds,ci_first_pass,rework_commits,post_merge_defects"
 
 usage() {
-  echo "用法：scripts/workflow/record-metrics.sh <branch> [--pr <num>] [--file <csv-path>] [--dry-run]" >&2
+  echo "$(msg "Usage: scripts/workflow/record-metrics.sh <branch> [--pr <num>] [--file <csv-path>] [--defects <n>] [--dry-run]" "用法：scripts/workflow/record-metrics.sh <branch> [--pr <num>] [--file <csv-path>] [--defects <n>] [--dry-run]")" >&2
 }
 
 branch=""
 pr_arg=""
 csv_file=".workflow/metrics.csv"
+defects_arg=""
 dry_run=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --pr)
-      [ $# -ge 2 ] || { echo "❌ --pr 需要参数" >&2; exit 1; }
+      [ $# -ge 2 ] || { echo "❌ $(msg "--pr requires a number" "--pr 需要参数")" >&2; exit 1; }
       pr_arg="$2"
       shift 2
       ;;
     --file)
-      [ $# -ge 2 ] || { echo "❌ --file 需要参数" >&2; exit 1; }
+      [ $# -ge 2 ] || { echo "❌ $(msg "--file requires a path" "--file 需要参数")" >&2; exit 1; }
       csv_file="$2"
+      shift 2
+      ;;
+    --defects)
+      [ $# -ge 2 ] || { echo "❌ $(msg "--defects requires a non-negative integer" "--defects 需要非负整数")" >&2; exit 1; }
+      case "$2" in ''|*[!0-9]*) echo "❌ $(msg "--defects requires a non-negative integer" "--defects 需要非负整数")" >&2; exit 1 ;; esac
+      defects_arg="$2"
       shift 2
       ;;
     --dry-run)
@@ -35,7 +45,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     -*)
-      echo "❌ 未知参数：$1" >&2
+      echo "❌ $(msg "Unknown argument: $1" "未知参数：$1")" >&2
       usage
       exit 1
       ;;
@@ -43,7 +53,7 @@ while [ $# -gt 0 ]; do
       if [ -z "$branch" ]; then
         branch="$1"
       else
-        echo "❌ 多余参数：$1" >&2
+        echo "❌ $(msg "Extra argument: $1" "多余参数：$1")" >&2
         usage
         exit 1
       fi
@@ -59,7 +69,6 @@ if [ -n "$repo_root" ]; then
   cd "$repo_root"
 fi
 
-# 1. 查询 gh pr view（失败或字段缺失均以 N/A 兜底，不崩溃）
 pr_target="${pr_arg:-$branch}"
 pr_json=""
 if command -v gh >/dev/null 2>&1; then
@@ -69,9 +78,29 @@ fi
 pr_number="${pr_arg:-N/A}"
 merged_at="N/A"
 head_sha=""
+first_oid=""
 ci_first_pass="N/A"
 rework_commits="N/A"
 commit_oids=""
+
+eval_rollup_json() {
+  printf '%s' "$1" | jq -r '
+    if type != "array" or length == 0 then
+      "N/A"
+    elif any(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
+      ($s == "" or $s == "PENDING" or $s == "IN_PROGRESS" or $s == "QUEUED" or $s == "WAITING" or $s == "REQUESTED" or $s == "EXPECTED")) then
+      "N/A"
+    elif any(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
+      ($s == "FAILURE" or $s == "TIMED_OUT" or $s == "CANCELLED" or $s == "ACTION_REQUIRED" or $s == "STARTUP_FAILURE" or $s == "ERROR" or $s == "STALE")) then
+      "false"
+    elif all(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
+      ($s == "SUCCESS" or $s == "NEUTRAL" or $s == "SKIPPED")) then
+      "true"
+    else
+      "N/A"
+    end
+  ' 2>/dev/null || echo "N/A"
+}
 
 if [ -n "$pr_json" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$pr_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
   val="$(printf '%s' "$pr_json" | jq -r '.number // empty')"
@@ -81,20 +110,19 @@ if [ -n "$pr_json" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$pr_json" 
   [ -n "$val" ] && merged_at="$val"
 
   head_sha="$(printf '%s' "$pr_json" | jq -r '.headRefOid // empty')"
+  first_oid="$(printf '%s' "$pr_json" | jq -r 'if (.commits | type) == "array" and (.commits | length) > 0 then (.commits[0].oid // empty) else empty end' 2>/dev/null || true)"
 
-  ci_first_pass="$(printf '%s' "$pr_json" | jq -r '
-    if (.statusCheckRollup | type) != "array" or (.statusCheckRollup | length) == 0 then
-      "N/A"
-    elif any(.statusCheckRollup[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
-      ($s == "FAILURE" or $s == "TIMED_OUT" or $s == "CANCELLED" or $s == "ACTION_REQUIRED" or $s == "STARTUP_FAILURE" or $s == "ERROR" or $s == "STALE")) then
-      "false"
-    elif any(.statusCheckRollup[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
-      ($s == "SUCCESS" or $s == "NEUTRAL" or $s == "SKIPPED")) then
-      "true"
-    else
-      "N/A"
-    end
-  ' 2>/dev/null || echo "N/A")"
+  # Query actual first-commit check-runs when PR has >1 commits; never misattribute final-commit CI to first commit
+  if [ -n "$first_oid" ] && [ -n "$head_sha" ] && [ "$first_oid" != "$head_sha" ]; then
+    if command -v gh >/dev/null 2>&1; then
+      first_checks_json="$(gh api "repos/{owner}/{repo}/commits/${first_oid}/check-runs" 2>/dev/null || true)"
+      if [ -n "$first_checks_json" ] && printf '%s' "$first_checks_json" | jq -e 'type == "object" and (.check_runs | type == "array") and (.check_runs | length > 0)' >/dev/null 2>&1; then
+        ci_first_pass="$(eval_rollup_json "$(printf '%s' "$first_checks_json" | jq -c '.check_runs')")"
+      fi
+    fi
+  else
+    ci_first_pass="$(eval_rollup_json "$(printf '%s' "$pr_json" | jq -c '.statusCheckRollup // []')")"
+  fi
 
   rework_commits="$(printf '%s' "$pr_json" | jq -r '
     if (.commits | type) != "array" then
@@ -111,7 +139,6 @@ if [ -z "$head_sha" ]; then
   head_sha="$(git rev-parse --verify "$branch" 2>/dev/null || true)"
 fi
 
-# 2. 解析 .review/<head_sha>.md（同时兼容英文 Executor:/Risk: 与中文 审核执行方：/风险：；缺失时按免审处理）
 if [ -n "$head_sha" ] && [ -f ".review/${head_sha}.md" ]; then
   review_file=".review/${head_sha}.md"
   review_executor="$(grep -m1 -E '^(审核执行方|Executor)[：:]' "$review_file" | sed -E 's/^(审核执行方|Executor)[：:][[:space:]]*//; s/[[:space:]]+$//' || true)"
@@ -129,7 +156,7 @@ if [ -n "$head_sha" ] && [ -f ".review/${head_sha}.md" ]; then
     fi
   done <<< "$unique_oids"
 else
-  if [ "${GATES_LANG:-en}" = "zh" ]; then
+  if [ "$GATES_LANG" = "zh" ]; then
     review_executor="免审"
   else
     review_executor="Exempt"
@@ -138,9 +165,8 @@ else
   risk="low"
 fi
 
-post_merge_defects="0"
+post_merge_defects="${defects_arg:-0}"
 
-# 3. 标准 CSV 字段转义（含逗号或双引号时加双引号并双写内部引号）
 csv_escape() {
   local val="$1"
   local q='"'
@@ -161,16 +187,16 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
-# 4. 幂等去重与并发安全写入（使用标准 CSV 解析器 + 文件锁，防止含逗号分支名读错列或并发重入）
 mkdir -p "$(dirname "$csv_file")"
-write_status="$(python3 - "$csv_file" "$HEADER" "$merged_at" "$branch" "$pr_number" "$risk" "$review_executor" "$review_rounds" "$ci_first_pass" "$rework_commits" "$post_merge_defects" <<'PY'
+write_status="$(python3 - "$csv_file" "$HEADER" "$defects_arg" "$merged_at" "$branch" "$pr_number" "$risk" "$review_executor" "$review_rounds" "$ci_first_pass" "$rework_commits" "$post_merge_defects" <<'PY'
 import csv
 import fcntl
 import os
 import sys
+import tempfile
 
-csv_path, header = sys.argv[1], sys.argv[2]
-row = sys.argv[3:]
+csv_path, header, defects_override = sys.argv[1], sys.argv[2], sys.argv[3]
+row = sys.argv[4:]
 merged_at, branch, pr_number = row[0], row[1], row[2]
 
 lock_path = f"{csv_path}.lock"
@@ -179,17 +205,33 @@ with open(lock_path, "w", encoding="utf-8") as lock_fp:
     existing_rows = []
     if os.path.exists(csv_path) and os.path.getsize(csv_path) > 0:
         with open(csv_path, "r", encoding="utf-8", newline="") as fp:
-            reader = csv.reader(fp)
-            existing_rows = list(reader)
+            existing_rows = list(csv.reader(fp))
 
-    for existing in existing_rows[1:]:
+    for idx, existing in enumerate(existing_rows[1:], start=1):
         if len(existing) < 3:
             continue
-        if pr_number and pr_number != "N/A" and existing[2] == pr_number:
-            print("DUPLICATE")
-            sys.exit(0)
-        if (not pr_number or pr_number == "N/A") and existing[1] == branch and existing[0] == merged_at:
-            print("DUPLICATE")
+        matched = (pr_number and pr_number != "N/A" and existing[2] == pr_number) or (
+            (not pr_number or pr_number == "N/A") and existing[1] == branch and existing[0] == merged_at
+        )
+        if matched:
+            if defects_override != "" and len(existing) >= 9 and existing[8] != defects_override:
+                existing[8] = defects_override
+                csv_dir = os.path.dirname(os.path.abspath(csv_path)) or "."
+                fd, tmp_path = tempfile.mkstemp(prefix=".metrics.", dir=csv_dir)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8", newline="") as tfp:
+                        writer = csv.writer(tfp, lineterminator="\n")
+                        writer.writerows(existing_rows)
+                        tfp.flush()
+                        os.fsync(tfp.fileno())
+                    os.replace(tmp_path, csv_path)
+                except Exception:
+                    if os.path.exists(tmp_path):
+                        os.unlink(tmp_path)
+                    raise
+                print("UPDATED")
+            else:
+                print("DUPLICATE")
             sys.exit(0)
 
     need_header = not existing_rows
@@ -203,7 +245,10 @@ PY
 )"
 
 if [ "$write_status" = "DUPLICATE" ]; then
-  echo "ℹ️ PR #${pr_number} 已记录于 ${csv_file}，跳过重复写入"
+  echo "ℹ️ $(msg "PR #${pr_number} already recorded in ${csv_file}; skipping duplicate" "PR #${pr_number} 已记录于 ${csv_file}，跳过重复写入")"
+  exit 0
+elif [ "$write_status" = "UPDATED" ]; then
+  echo "✅ $(msg "Updated post_merge_defects=${post_merge_defects} for PR #${pr_number} in ${csv_file}" "已更新 ${csv_file} 中 PR #${pr_number} 的 post_merge_defects=${post_merge_defects}")"
   exit 0
 fi
-echo "✅ 已记录度量：${csv_file} (PR #${pr_number})"
+echo "✅ $(msg "Recorded metrics: ${csv_file} (PR #${pr_number})" "已记录度量：${csv_file} (PR #${pr_number})")"

@@ -39,7 +39,7 @@ lock_dir=".review/.lock-${branch_key}"
 usage_log=".review/usage.log"
 
 if ! mkdir "$lock_dir" 2>/dev/null; then
-  echo "❌ 分支 ${branch} 正在另一进程中审核（锁：${lock_dir}），禁止并发重跑" >&2
+  echo "❌ $(msg "Branch '${branch}' is already under review in another process (lock: ${lock_dir}); concurrent runs are blocked" "分支 ${branch} 正在另一进程中审核（锁：${lock_dir}），禁止并发重跑")" >&2
   exit 1
 fi
 tmp=""
@@ -76,8 +76,8 @@ fi
 
 # 1. 同分支轮次硬熔断
 if [ "$rounds" -ge "$max_rounds" ] && [ "${FORCE_REVIEW_LIMIT:-0}" != 1 ]; then
-  echo "❌ 已达分支 ${branch} 审核上限（${rounds}/${max_rounds} 轮），拒绝继续调用 Codex/Claude。" >&2
-  echo "   请勿自动循环重试！请交用户裁决，或由 agy 独立复核写入 ${out}；确需破例请人工执行 FORCE_REVIEW_LIMIT=1 make review" >&2
+  echo "❌ $(msg "Review round cap reached for branch '${branch}' (${rounds}/${max_rounds}); refusing further Codex/Claude calls." "已达分支 ${branch} 审核上限（${rounds}/${max_rounds} 轮），拒绝继续调用 Codex/Claude。")" >&2
+  echo "   $(msg "Do NOT retry in a loop! Escalate to the user, or pass FORCE_REVIEW_LIMIT=1 manually." "请勿自动循环重试！请交用户裁决，或由 agy 独立复核写入 ${out}；确需破例请人工执行 FORCE_REVIEW_LIMIT=1 make review")" >&2
   exit 6
 fi
 
@@ -113,8 +113,8 @@ diff_bytes="$(wc -c < "$diff_tmp" | tr -d ' ')"
 
 # 3. 大 diff 体积警戒
 if [ "$diff_lines" -gt "$max_diff_lines" ] && [ "${ALLOW_LARGE_DIFF:-0}" != 1 ]; then
-  echo "❌ 待审 diff 过大（${diff_lines} 行 > 上限 ${max_diff_lines} 行，约 ${diff_bytes} 字节，模式：${mode}），为防单次烧干额度已拦截。" >&2
-  echo "   建议按阶段拆小 PR；确需一次性审核请显式执行 ALLOW_LARGE_DIFF=1 make review" >&2
+  echo "❌ $(msg "Diff too large (${diff_lines} lines > cap ${max_diff_lines}, ~${diff_bytes} bytes, mode=${mode}); blocked to protect quota." "待审 diff 过大（${diff_lines} 行 > 上限 ${max_diff_lines} 行，约 ${diff_bytes} 字节，模式：${mode}），为防单次烧干额度已拦截。")" >&2
+  echo "   $(msg "Split into smaller PRs, or pass ALLOW_LARGE_DIFF=1 make review explicitly." "建议按阶段拆小 PR；确需一次性审核请显式执行 ALLOW_LARGE_DIFF=1 make review")" >&2
   exit 7
 fi
 
@@ -165,7 +165,7 @@ parse_verdict() {
 }
 
 next_round=$((rounds + 1))
-echo "🔍 开始第 ${next_round}/${max_rounds} 轮审核（模式：${mode}，diff：${diff_lines} 行 / ${diff_bytes} 字节，强度：${effort}）"
+echo "🔍 $(msg "Starting review round ${next_round}/${max_rounds} (mode: ${mode}, diff: ${diff_lines} lines / ${diff_bytes} bytes, effort: ${effort})" "开始第 ${next_round}/${max_rounds} 轮审核（模式：${mode}，diff：${diff_lines} 行 / ${diff_bytes} 字节，强度：${effort}）")"
 
 executor=""; verdict=""
 if codex exec -s read-only --ephemeral --ignore-user-config \
@@ -185,7 +185,7 @@ printf '%s | branch=%s | round=%s/%s | mode=%s | sha=%s | lines=%s | bytes=%s | 
   >> "$usage_log"
 
 if [ -z "$executor" ]; then
-  echo "❌ Codex 与 Claude Code 均异常或未给出有效结论：请由 agy 独立复核并写入 ${out}（首行：审核执行方：agy 独立复核（均异常），第 4 行：结论：通过）" >&2
+  echo "❌ $(msg "Both Codex and Claude Code failed or returned no valid verdict. Perform a thorough independent review against .workflow/review-rules.txt first; write ${out} (line 1: 'Executor: Independent review (both failed)', line 2: 'Commit: ${sha}', line 4: 'Verdict: PASS' ONLY if zero blockers exist, otherwise 'Verdict: BLOCK')." "Codex 与 Claude Code 均异常或未给出有效结论：请由 agy 按 .workflow/review-rules.txt 逐项独立复核后再写入 ${out}（首行：审核执行方：agy 独立复核（均异常），第 2 行：提交：${sha}；仅确认无阻断项时第 4 行写「结论：通过」，否则写「结论：阻塞」）")" >&2
   exit 3
 fi
 

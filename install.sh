@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Unified Multi-CLI Installer (Antigravity + Claude Code + Codex)
-# Safely symlinks global constitutions, shared skills/*, and ~/.ai-memory.
+# Safely symlinks global constitutions, shared skills/*, ~/.ai-memory, and global gitignore rules.
 # Never modifies your CLI settings.json or API keys. Any pre-existing files are backed up first.
 #
 # Usage:
-#   ./install.sh                    Link rules, skills/*, and ~/.ai-memory (backs up existing files)
-#   ./install.sh --dry-run          Preview every symlink/backup action without touching disk
+#   ./install.sh                    Link rules, skills/*, ~/.ai-memory, and global gitignore entries
+#   ./install.sh --dry-run          Preview every symlink/backup/gitignore action without touching disk
 #   ./install.sh --with-hooks       Also set global git core.hooksPath (only if not already set)
 set -euo pipefail
 
@@ -56,6 +56,32 @@ safe_link() {
   echo "  ✓ Linked $label: $dest -> $src"
 }
 
+ensure_global_gitignore() {
+  local excludes_raw excludes_file xdg_ignore
+  excludes_raw="$(git config --global --get core.excludesfile 2>/dev/null || true)"
+  xdg_ignore="${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore"
+  if [[ -z "$excludes_raw" ]]; then
+    # Use Git's native XDG default global ignore path so any pre-existing XDG rules are preserved
+    excludes_file="$xdg_ignore"
+  else
+    excludes_file="${excludes_raw/#\~/$HOME}"
+  fi
+
+  local entry
+  for entry in ".ai-memory.md" ".githooks/post-commit" ".husky/post-commit"; do
+    if [[ -f "$excludes_file" ]] && grep -qxF "$entry" "$excludes_file"; then
+      echo "  = Global gitignore already contains '$entry' ($excludes_file)"
+    elif [[ "$dry_run" -eq 1 ]]; then
+      echo "  [dry-run] append '$entry' to $excludes_file"
+    else
+      mkdir -p "$(dirname "$excludes_file")"
+      touch "$excludes_file"
+      printf '%s\n' "$entry" >> "$excludes_file"
+      echo "  ✓ Added '$entry' to global gitignore ($excludes_file)"
+    fi
+  done
+}
+
 echo "▶ 1. Checking CORE block consistency across 3 CLI constitutions..."
 bash "$here/scripts/sync-core.sh" --check
 
@@ -69,7 +95,10 @@ safe_link "$here/CLAUDE.md"       "$claude_root/CLAUDE.md" "Claude Code CLAUDE.m
 safe_link "$here/codex/AGENTS.md" "$codex_root/AGENTS.md"  "Codex AGENTS.md"
 safe_link "$here/memory"          "$HOME/.ai-memory"       "Shared memory (~/.ai-memory)"
 
-echo "▶ 3. Broadcasting custom skills (skills/*) across all 3 CLIs..."
+echo "▶ 3. Ensuring global Git ignore rules (.ai-memory.md & post-commit symlinks)..."
+ensure_global_gitignore
+
+echo "▶ 4. Broadcasting custom skills (skills/*) across all 3 CLIs..."
 if [[ -d "$here/skills" ]]; then
   for skill_dir in "$here/skills"/*; do
     [[ -d "$skill_dir" && -f "$skill_dir/SKILL.md" ]] || continue
