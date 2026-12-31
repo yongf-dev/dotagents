@@ -703,7 +703,7 @@ assert_eq "risk.sh auto-detects origin/main baseline without config" "low" "${ma
 SYM_TMP="$TMP_DIR/sym_remote_master"
 mkdir -p "$SYM_TMP"
 git -C "$SYM_TMP" init -q -b main
-git -C "$SYM_TMP" commit --allow-empty -q -m "init"
+git -C "$SYM_TMP" -c user.name=test -c user.email=test@example.com commit --allow-empty -q -m "init"
 git -C "$SYM_TMP" update-ref refs/remotes/origin/master HEAD
 resolved_remote_master="$(cd "$SYM_TMP" && unset DEFAULT_BRANCH && . "$REPO_ROOT/templates/workflow/scripts/workflow/lib.sh" && printf '%s' "$DEFAULT_BRANCH")"
 assert_eq "Remote-only origin/master beats local-only main in resolve_default_branch" "master" "$resolved_remote_master"
