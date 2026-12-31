@@ -56,7 +56,7 @@ flowchart TD
 
     subgraph P4["4. Dual-Layer Shared Memory & Built-in Skills"]
         MEM["~/.ai-memory/MEMORY.md + ./.ai-memory.md"] <-->|"hooks/_forward_local + 20-min post-commit nudge"| FIN
-        UI["Built-in: ui-layout-audit (0-dep Chrome CDP) & dispatch-templates"] -.-> WT
+        UI["5 Built-in Skills: layered-arch, financial-audit, security-scan, ui-layout, dispatch"] -.-> WT
     end
 ```
 
@@ -167,7 +167,8 @@ python3 scripts/skill-archive.py --cli all --apply  # Move non-core skills to sk
 ### Pillar 2 · Quota-Aware Fail-Closed Gates
 - **`risk.sh`**: Classifies changes into `none` (docs only), `low` (`<=3` production source files, 0 high-risk paths), or `high`.
 - **`design-review.sh` & `review.sh`**:
-  - Enforces size caps (`<=120` lines / `6KB` for design digests; `<=2000` diff lines for code).
+  - Enforces size caps (`<=120` lines / `6KB` for design/audit digests; `<=2000` diff lines for code).
+  - Supports `--mode audit` on `design-review.sh` to vet full-module QA, release-acceptance, or full-site UI audit plans for blind spots before executing large runs (with isolated `audit-plan` state & usage logs).
   - Auto-escalates round 1 to `effort=medium` **only** when `.workflow/risk-paths.txt` matches; keeps `>3` normal files and round 2+ incremental diffs at `effort=low`.
   - Blocks 0-diff re-runs (`exit 1`), prevents race conditions via atomic directory locks (`.review/.lock-*`), caps retries (`2` design / `3` code rounds, `exit 6`), and logs every call to `.review/usage.log`.
 - **`pre-push.sh` & Baseline-Extracted `pr-checklist.yml`**:
@@ -182,7 +183,10 @@ python3 scripts/skill-archive.py --cli all --apply  # Move non-core skills to sk
   - `task-start.sh <name> [type]` creates sibling worktrees (`../<repo>-wt/<type>-<name>`) with overwrite protection.
   - `task-finish.sh <branch>` enforces **7 preconditions** before cleanup (PR is `MERGED`, target branch matches default branch, worktree clean, local & remote SHAs match `pr_head`, zero open dependent PRs, main checkout clean & fast-forwardable) and deletes remote refs atomically via `--force-with-lease`.
 - **D10 Engineering Metrics Ledger (`record-metrics.sh`)**: Appends `merged_at,branch,pr_number,risk,review_executor,review_rounds,ci_first_pass,rework_commits,post_merge_defects` to `.workflow/metrics.csv` using `fcntl.flock` deduplication (inspects first-commit check-runs for true `ci_first_pass` and supports `--defects <n>` post-merge backfill).
-- **2 Production Built-in Skills**:
+- **5 Production Built-in Skills**:
+  - **`skills/layered-arch-review`**: Top-down **six-layer architecture & codebase rot review** (`L1` domain boundaries -> `L6` engineering hygiene). Locks design invariants before reading source code, auto-advances layers while pausing only on real business decisions, supports conditional backtracking, enforces an anti-over-refactoring guardrail + dead-code proof, and requires a standalone full-report turn before asking next steps.
+  - **`skills/financial-control-audit`**: Internal **financial & fund-control red-team audit** for POS, PMS, billing, and ERP systems. Covers 7 universal fund-leak attack surfaces (shortcut bypasses, split-order thresholds, cash-drawer/shift fraud, non-cash equity leaks, reversals/write-offs, blacklist overrides, UI/API loop gaps) + 6 cross-cutting checks (self-approval, token replay, cross-tenant IDOR, concurrency races, duplicate refunds, ledger invariants), with a standalone graded report turn and TDD remediation loop.
+  - **`skills/workspace-security-audit`**: **Zero-dependency** defensive white-box security scanner (`scripts/audit-scan.mjs`, Node 18+ built-ins only, 12 unit tests) + online threat-intel pre-flight workflow. Features **Fail-Closed exit codes (`0/1/2/3`)**, public-registry allowlisting for OSV queries (preventing private package-name leakage), auto-discovery for single/multi-repo workspaces, and deterministic static checks (including AES-GCM `authTagLength`, JWT algorithm pinning, Docker/Nginx/SQL/SSRF heuristics).
   - **`skills/ui-layout-audit`**: **Zero-dependency** multi-viewport real-browser layout auditor (uses Node 22+ native `fetch`/`WebSocket` against local Chrome/Chromium CDP on macOS & Linux—no Playwright/Puppeteer install). Checks **7 layout invariants** across `1440x900`, `1024x768`, `768x1024`, and `390x844`: single-line control wrapping, Canvas-measured input placeholder/value clipping, ancestor overflow clipping, pairwise bounding-box occlusion, off-screen modal footers, **table column-width skew (`col_width_skew`)**, and mobile touch target sizing.
   - **`skills/dispatch-templates`**: Structured 5-element briefs (`/feature`, `/bugfix`, `/high-risk-change`) that lock subagents to an explicit writable-file allowlist and `<=15`-line evidence summary.
 
