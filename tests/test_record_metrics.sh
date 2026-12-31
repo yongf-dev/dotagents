@@ -29,9 +29,28 @@ cat > "$MOCK_BIN/gh" <<'EOF'
 if [ "${MOCK_GH_FAIL:-0}" = "1" ]; then
   exit 1
 fi
-if [ "${1:-}" = "api" ] && [ -n "${MOCK_FIRST_CHECKS_JSON:-}" ]; then
-  printf '%s\n' "${MOCK_FIRST_CHECKS_JSON}"
-  exit 0
+if [ "${1:-}" = "api" ]; then
+  endpoint="${*: -1}"
+  case "$endpoint" in
+    */check-runs*)
+      [ "${MOCK_FIRST_CHECKS_FAIL:-0}" = "1" ] && exit 1
+      if [ -n "${MOCK_FIRST_CHECKS_JSON:-}" ]; then
+        printf '%s\n' "${MOCK_FIRST_CHECKS_JSON}"
+      else
+        printf '%s' "${MOCK_GH_JSON:-{}}" | jq -c '[{"check_runs": [(.statusCheckRollup // [])[] | {name: .name, status: (.status // .state // ""), conclusion: (.conclusion // "")}]}]'
+      fi
+      exit 0
+      ;;
+    */statuses*)
+      [ "${MOCK_FIRST_STATUSES_FAIL:-0}" = "1" ] && exit 1
+      if [ -n "${MOCK_FIRST_STATUSES_JSON:-}" ]; then
+        printf '%s\n' "${MOCK_FIRST_STATUSES_JSON}"
+      else
+        printf '[[]]\n'
+      fi
+      exit 0
+      ;;
+  esac
 fi
 printf '%s\n' "${MOCK_GH_JSON:-}"
 EOF
@@ -178,6 +197,50 @@ pending_out="$(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/pending
 assert_eq "SUCCESS + IN_PROGRESS evaluates to N/A rather than false positive true" \
   "2026-12-08T15:00:00Z,feat/pending-ci,106,low,Exempt,0,N/A,0,0" \
   "$pending_out"
+
+echo "=== Case 6: Single-commit rerun, Commit Statuses, check_suite isolation & fail-closed API errors ==="
+export MOCK_GH_JSON='{
+  "number": 107,
+  "mergedAt": "2026-12-08T16:00:00Z",
+  "headRefOid": "7777777777777777777777777777777777777777",
+  "commits": [{"oid": "7777777777777777777777777777777777777777", "messageHeadline": "feat: single commit rerun"}],
+  "statusCheckRollup": [{"name": "ci", "conclusion": "SUCCESS"}]
+}'
+export MOCK_FIRST_CHECKS_JSON='[{"check_runs":[{"id":10,"name":"ci","status":"completed","conclusion":"FAILURE"},{"id":20,"name":"ci","status":"completed","conclusion":"SUCCESS"}]}]'
+rerun_pass_out="$(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/rerun-pass" --dry-run)"
+assert_eq "Single commit failed first then passed on rerun -> ci_first_pass=false" \
+  "2026-12-08T16:00:00Z,feat/rerun-pass,107,low,Exempt,0,false,0,0" \
+  "$rerun_pass_out"
+
+export MOCK_FIRST_CHECKS_JSON='[{"check_runs":[{"id":10,"name":"ci","status":"completed","conclusion":"SUCCESS"}]}]'
+export MOCK_FIRST_STATUSES_JSON='[[{"id":1,"context":"deploy/preview","state":"failure"},{"id":2,"context":"deploy/preview","state":"success"}]]'
+status_fail_out="$(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/status-fail" --dry-run)"
+unset MOCK_FIRST_STATUSES_JSON
+assert_eq "Commit Status failed first then succeeded -> ci_first_pass=false" \
+  "2026-12-08T16:00:00Z,feat/status-fail,107,low,Exempt,0,false,0,0" \
+  "$status_fail_out"
+
+hist_fail_single="$(cd "$WORK_REPO" && env -u GATES_LANG MOCK_FIRST_CHECKS_FAIL=1 bash "$SCRIPT" "feat/single-hist-fail" --dry-run)"
+assert_eq "History check-runs API failure returns N/A without falling back to rollup" \
+  "2026-12-08T16:00:00Z,feat/single-hist-fail,107,low,Exempt,0,N/A,0,0" \
+  "$hist_fail_single"
+
+partial_api_fail="$(cd "$WORK_REPO" && env -u GATES_LANG MOCK_FIRST_STATUSES_FAIL=1 bash "$SCRIPT" "feat/statuses-api-fail" --dry-run)"
+assert_eq "Statuses API failure returns N/A instead of false-positive true" \
+  "2026-12-08T16:00:00Z,feat/statuses-api-fail,107,low,Exempt,0,N/A,0,0" \
+  "$partial_api_fail"
+
+export MOCK_FIRST_CHECKS_JSON='[{"check_runs":[{"id":10,"name":"build","app":{"slug":"github-actions"},"check_suite":{"id":1001},"status":"completed","conclusion":"SUCCESS"},{"id":11,"name":"build","app":{"slug":"github-actions"},"check_suite":{"id":1002},"status":"completed","conclusion":"FAILURE"}]}]'
+diff_suite_same_name="$(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/diff-suite" --dry-run)"
+unset MOCK_FIRST_CHECKS_JSON
+assert_eq "Same job name across different check_suites evaluated independently" \
+  "2026-12-08T16:00:00Z,feat/diff-suite,107,low,Exempt,0,false,0,0" \
+  "$diff_suite_same_name"
+
+chmod 0644 "$CSV_FILE"
+(cd "$WORK_REPO" && env -u GATES_LANG bash "$SCRIPT" "feat/first-ci-failed" --pr 105 --defects 3 --file "$CSV_FILE")
+perm_after="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$CSV_FILE")"
+assert_eq "--defects atomic update preserves original CSV mode 0o644" "0o644" "$perm_after"
 
 echo "=== Summary: PASS=$PASS FAIL=$FAIL ==="
 [ "$FAIL" -eq 0 ]

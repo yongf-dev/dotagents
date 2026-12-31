@@ -44,8 +44,8 @@ if [ -f "$PR_CHECKS_CONF" ]; then
     skip_prefix="$(printf '%s' "$skip_prefix" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     label="$(printf '%s' "$label" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
     if grep -qE "$pat" <<< "$files"; then
-      checked "$checkbox" || grep -qE "\[$skip_prefix[:：][[:space:]]*[^]]+\]" <<< "$body" \
-        || err "$(msg "$label: check '$checkbox' or note [$skip_prefix: reason]" "$label，须勾选「$checkbox」或写明 [$skip_prefix：原因]")"
+      checked "$checkbox" || grep -qE "\[${skip_prefix}[:：][[:space:]]*[^]]+\]" <<< "$body" \
+        || err "$(msg "${label}: check '${checkbox}' or note [${skip_prefix}: reason]" "${label}，须勾选「${checkbox}」或写明 [${skip_prefix}：原因]")"
     fi
   done < "$PR_CHECKS_CONF"
 fi

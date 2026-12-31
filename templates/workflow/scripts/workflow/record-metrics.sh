@@ -69,10 +69,15 @@ if [ -n "$repo_root" ]; then
   cd "$repo_root"
 fi
 
+tmp_metrics_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_metrics_dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 pr_target="${pr_arg:-$branch}"
 pr_json=""
 if command -v gh >/dev/null 2>&1; then
-  pr_json="$(gh pr view "$pr_target" --json number,mergedAt,headRefOid,commits,statusCheckRollup 2>/dev/null || true)"
+  pr_json="$(gh pr view "$pr_target" --json number,mergedAt,headRefOid,commits 2>/dev/null || true)"
 fi
 
 pr_number="${pr_arg:-N/A}"
@@ -82,25 +87,6 @@ first_oid=""
 ci_first_pass="N/A"
 rework_commits="N/A"
 commit_oids=""
-
-eval_rollup_json() {
-  printf '%s' "$1" | jq -r '
-    if type != "array" or length == 0 then
-      "N/A"
-    elif any(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
-      ($s == "" or $s == "PENDING" or $s == "IN_PROGRESS" or $s == "QUEUED" or $s == "WAITING" or $s == "REQUESTED" or $s == "EXPECTED")) then
-      "N/A"
-    elif any(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
-      ($s == "FAILURE" or $s == "TIMED_OUT" or $s == "CANCELLED" or $s == "ACTION_REQUIRED" or $s == "STARTUP_FAILURE" or $s == "ERROR" or $s == "STALE")) then
-      "false"
-    elif all(.[]; (if type == "object" then ((.conclusion // .state // "") | tostring | ascii_upcase) else "" end) as $s |
-      ($s == "SUCCESS" or $s == "NEUTRAL" or $s == "SKIPPED")) then
-      "true"
-    else
-      "N/A"
-    end
-  ' 2>/dev/null || echo "N/A"
-}
 
 if [ -n "$pr_json" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$pr_json" | jq -e 'type == "object"' >/dev/null 2>&1; then
   val="$(printf '%s' "$pr_json" | jq -r '.number // empty')"
@@ -112,16 +98,112 @@ if [ -n "$pr_json" ] && command -v jq >/dev/null 2>&1 && printf '%s' "$pr_json" 
   head_sha="$(printf '%s' "$pr_json" | jq -r '.headRefOid // empty')"
   first_oid="$(printf '%s' "$pr_json" | jq -r 'if (.commits | type) == "array" and (.commits | length) > 0 then (.commits[0].oid // empty) else empty end' 2>/dev/null || true)"
 
-  # Query actual first-commit check-runs when PR has >1 commits; never misattribute final-commit CI to first commit
-  if [ -n "$first_oid" ] && [ -n "$head_sha" ] && [ "$first_oid" != "$head_sha" ]; then
-    if command -v gh >/dev/null 2>&1; then
-      first_checks_json="$(gh api "repos/{owner}/{repo}/commits/${first_oid}/check-runs" 2>/dev/null || true)"
-      if [ -n "$first_checks_json" ] && printf '%s' "$first_checks_json" | jq -e 'type == "object" and (.check_runs | type == "array") and (.check_runs | length > 0)' >/dev/null 2>&1; then
-        ci_first_pass="$(eval_rollup_json "$(printf '%s' "$first_checks_json" | jq -c '.check_runs')")"
-      fi
+  # Parse first-commit historical Check Runs and Commit Statuses from temp files (unified for 1-commit and multi-commit PRs):
+  # - Spill to disk to avoid ARG_MAX overflow on large paginated responses;
+  # - Fail closed to N/A if either API fails or returns malformed JSON (never fall back to latest statusCheckRollup);
+  # - Group Check Runs by (app.slug, check_suite.id, name) and pick the earliest completed run per group.
+  if [ -n "$first_oid" ] && command -v gh >/dev/null 2>&1; then
+    checks_tmp="$tmp_metrics_dir/checks.json"
+    statuses_tmp="$tmp_metrics_dir/statuses.json"
+    if gh api --paginate --slurp "repos/{owner}/{repo}/commits/${first_oid}/check-runs?per_page=100&filter=all" > "$checks_tmp" 2>/dev/null \
+      && gh api --paginate --slurp "repos/{owner}/{repo}/commits/${first_oid}/statuses?per_page=100" > "$statuses_tmp" 2>/dev/null; then
+      ci_first_pass="$(python3 - "$checks_tmp" "$statuses_tmp" <<'PY'
+import json
+import sys
+
+PENDING = {"", "PENDING", "IN_PROGRESS", "QUEUED", "WAITING", "REQUESTED", "EXPECTED"}
+FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR", "STALE"}
+PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+
+def load_check_runs(path):
+    with open(path, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    pages = data if isinstance(data, list) else [data]
+    if not pages:
+        return None
+    runs = []
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("check_runs"), list):
+            return None
+        for item in page["check_runs"]:
+            if not isinstance(item, dict):
+                return None
+            runs.append(item)
+    return runs
+
+def load_statuses(path):
+    with open(path, "r", encoding="utf-8") as fp:
+        data = json.load(fp)
+    if not isinstance(data, list):
+        return None
+    statuses = []
+    for elem in data:
+        items = elem if isinstance(elem, list) else [elem]
+        for item in items:
+            if not isinstance(item, dict) or "context" not in item or "state" not in item:
+                return None
+            statuses.append(item)
+    return statuses
+
+def order_key(item, idx, ts_field):
+    raw_id = item.get("id")
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return (0, raw_id, idx)
+    return (1, str(item.get(ts_field) or ""), idx)
+
+try:
+    runs = load_check_runs(sys.argv[1])
+    statuses = load_statuses(sys.argv[2])
+except Exception:
+    print("N/A")
+    sys.exit(0)
+
+if runs is None or statuses is None:
+    print("N/A")
+    sys.exit(0)
+
+run_groups = {}
+for idx, r in enumerate(runs):
+    app = r.get("app") if isinstance(r.get("app"), dict) else {}
+    suite = r.get("check_suite") if isinstance(r.get("check_suite"), dict) else {}
+    suite_id = "" if suite.get("id") is None else str(suite.get("id"))
+    key = (str(app.get("slug") or ""), suite_id, str(r.get("name") or ""))
+    run_groups.setdefault(key, []).append((idx, r))
+
+outcomes = []
+for entries in run_groups.values():
+    done = [
+        (idx, r) for idx, r in entries
+        if str(r.get("status") or "").lower() == "completed" or r.get("conclusion") not in (None, "")
+    ]
+    pool = done if done else entries
+    _, chosen = min(pool, key=lambda pair: order_key(pair[1], pair[0], "started_at"))
+    outcomes.append(str(chosen.get("conclusion") or chosen.get("status") or "").upper())
+
+status_groups = {}
+for idx, s in enumerate(statuses):
+    key = str(s.get("context") or "")
+    status_groups.setdefault(key, []).append((idx, s))
+
+for entries in status_groups.values():
+    done = [(idx, s) for idx, s in entries if str(s.get("state") or "").lower() != "pending"]
+    pool = done if done else entries
+    _, chosen = min(pool, key=lambda pair: order_key(pair[1], pair[0], "created_at"))
+    outcomes.append(str(chosen.get("state") or "").upper())
+
+if not outcomes:
+    print("N/A")
+elif any(o in PENDING for o in outcomes):
+    print("N/A")
+elif any(o in FAILED for o in outcomes):
+    print("false")
+elif all(o in PASSED for o in outcomes):
+    print("true")
+else:
+    print("N/A")
+PY
+)"
     fi
-  else
-    ci_first_pass="$(eval_rollup_json "$(printf '%s' "$pr_json" | jq -c '.statusCheckRollup // []')")"
   fi
 
   rework_commits="$(printf '%s' "$pr_json" | jq -r '
@@ -192,6 +274,7 @@ write_status="$(python3 - "$csv_file" "$HEADER" "$defects_arg" "$merged_at" "$br
 import csv
 import fcntl
 import os
+import stat
 import sys
 import tempfile
 
@@ -217,6 +300,7 @@ with open(lock_path, "w", encoding="utf-8") as lock_fp:
             if defects_override != "" and len(existing) >= 9 and existing[8] != defects_override:
                 existing[8] = defects_override
                 csv_dir = os.path.dirname(os.path.abspath(csv_path)) or "."
+                orig_mode = stat.S_IMODE(os.stat(csv_path).st_mode) if os.path.exists(csv_path) else None
                 fd, tmp_path = tempfile.mkstemp(prefix=".metrics.", dir=csv_dir)
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8", newline="") as tfp:
@@ -224,6 +308,8 @@ with open(lock_path, "w", encoding="utf-8") as lock_fp:
                         writer.writerows(existing_rows)
                         tfp.flush()
                         os.fsync(tfp.fileno())
+                    if orig_mode is not None:
+                        os.chmod(tmp_path, orig_mode)
                     os.replace(tmp_path, csv_path)
                 except Exception:
                     if os.path.exists(tmp_path):

@@ -28,9 +28,15 @@ resolve_default_branch() {
     printf '%s' "${sym#origin/}"
     return 0
   fi
-  if git show-ref --verify --quiet refs/remotes/origin/main 2>/dev/null \
-    && ! git show-ref --verify --quiet refs/remotes/origin/master 2>/dev/null; then
+  local has_remote_main=0 has_remote_master=0
+  git show-ref --verify --quiet refs/remotes/origin/main 2>/dev/null && has_remote_main=1
+  git show-ref --verify --quiet refs/remotes/origin/master 2>/dev/null && has_remote_master=1
+  if [ "$has_remote_main" -eq 1 ] && [ "$has_remote_master" -eq 0 ]; then
     printf 'main'
+    return 0
+  fi
+  if [ "$has_remote_master" -eq 1 ] && [ "$has_remote_main" -eq 0 ]; then
+    printf 'master'
     return 0
   fi
   if git show-ref --verify --quiet refs/heads/main 2>/dev/null \

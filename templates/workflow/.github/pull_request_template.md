@@ -1,15 +1,21 @@
-## 改动说明
+## Summary / 改动说明
 
-<!-- 做了什么、为什么；关联事项写成 Closes <事项ID> -->
+<!-- What changed & why; reference issues with Closes <ID> -->
 
-## 验证
+## Verification / 验证
 
-- `make verify` / `make verify-full`：<!-- 粘贴结论行 -->
+- `make verify` / `make verify-full`：<!-- paste summary line -->
+- `make smoke` / `make e2e-p0`：<!-- required when touching covered UI pages or high-risk business flows; N/A otherwise -->
 - `make risk`：<!-- high / low / none -->
 
-## 审核执行方（risk=high 必选其一）
+## Review Executor / 审核执行方（required when risk=high）
 
 - [ ] Codex
-- [ ] Claude Code（Codex 回退）
-- [ ] agy 独立复核（均异常）
-- [ ] 免审（低风险小改/纯文档）
+- [ ] Claude Code (Codex fallback)
+- [ ] Independent review (both failed)
+- [ ] Exempt (low-risk/docs)
+
+## Scripted Business-Flow / UI Smoke（required when `.workflow/pr-checks.conf` matches）
+
+- [ ] Core business-flow/UI smoke passed (`make smoke` / `make e2e-p0`)
+<!-- Only for non-mandatory cases (e.g. offline/docs-only tweak): replace line above with [Smoke test skipped: reason] -->

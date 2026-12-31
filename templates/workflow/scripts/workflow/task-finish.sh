@@ -35,7 +35,7 @@ deps="$(gh pr list --base "$branch" --state open --json number -q 'length')"
 [ "$deps" = 0 ] || stop "$(msg "$deps open PR(s) still target '$branch' as base" "仍有 $deps 个开放 PR 以 $branch 为基线")"
 
 current="$(git branch --show-current)"
-[ -z "$(git status --porcelain)" ] || stop "$(msg "Main checkout (on '$current') has uncommitted/untracked changes" "主仓（当前分支 $current）存在未提交或未跟踪改动，停止收尾")"
+[ -z "$(git status --porcelain)" ] || stop "$(msg "Main checkout (on '${current}') has uncommitted/untracked changes" "主仓（当前分支 ${current}）存在未提交或未跟踪改动，停止收尾")"
 git merge-base --is-ancestor "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH" 2>/dev/null || stop "$(msg "Local '$DEFAULT_BRANCH' diverged from 'origin/$DEFAULT_BRANCH'; cannot fast-forward" "本地 $DEFAULT_BRANCH 与 origin/$DEFAULT_BRANCH 分叉，无法快进")"
 
 if [ -z "$remote_sha" ] && ! git merge-base --is-ancestor "$branch" "origin/$DEFAULT_BRANCH" 2>/dev/null; then

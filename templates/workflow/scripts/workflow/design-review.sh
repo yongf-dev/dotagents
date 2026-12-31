@@ -3,7 +3,8 @@
 # 防护机制：输入体积硬拦截（默认 ≤120 行且 ≤6144 字节）、同方案原子互斥锁与轮次硬熔断（默认 2 轮）、
 #           未改重跑拦截、第 2 轮自动 diff 增量复审（强制 low）、调用台账 .review/usage.log。
 # 用法：
-#   scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>]
+#   scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>] [--mode <arch|audit>]
+#   --mode audit                   切换为「专项功能/全站 UI 审核方案」查漏模式（默认 arch 审架构设计）
 #   DESIGN_EFFORT=medium ...       高危域（资金/权限/破坏性迁移/并发一致性）首轮升为 medium
 #   CLAUDE_REVIEW_MODEL=sonnet ... Claude 回退模型（默认 sonnet，防默认配置误烧高价模型）
 #   ALLOW_LARGE_DESIGN=1 ...       破例放行超过 120 行 / 6KB 的输入
@@ -17,14 +18,24 @@ msg() { [ "$GATES_LANG" = "zh" ] && printf '%s' "$2" || printf '%s' "$1"; }
 
 digest_arg=""
 slug_arg=""
+review_mode="arch"
 while [ $# -gt 0 ]; do
   case "$1" in
     --slug)
-      slug_arg="${2:?$(msg "--slug requires a value" "--slug 需要参数")}"
+      [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || { echo "❌ $(msg "--slug requires a value" "--slug 需要参数")" >&2; exit 1; }
+      slug_arg="$2"
+      shift 2
+      ;;
+    --mode)
+      [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || { echo "❌ $(msg "--mode requires a value (arch or audit)" "--mode 需要参数（arch 或 audit）")" >&2; exit 1; }
+      case "$2" in
+        arch|audit) review_mode="$2" ;;
+        *) echo "❌ $(msg "--mode only supports arch or audit (got: $2)" "--mode 仅支持 arch 或 audit（当前：$2）")" >&2; exit 1 ;;
+      esac
       shift 2
       ;;
     -h|--help)
-      sed -n '2,12s/^# \{0,1\}//p' "$0"
+      sed -n '2,13s/^# \{0,1\}//p' "$0"
       exit 0
       ;;
     -*)
@@ -40,7 +51,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$digest_arg" ]; then
-  echo "❌ $(msg "Usage: scripts/workflow/design-review.sh <digest.md> [--slug <id>]" "用法：scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>]")" >&2
+  echo "❌ $(msg "Usage: scripts/workflow/design-review.sh <digest.md> [--slug <id>] [--mode <arch|audit>]" "用法：scripts/workflow/design-review.sh <设计审核单.md> [--slug <标识>] [--mode <arch|audit>]")" >&2
   exit 1
 fi
 
@@ -113,7 +124,14 @@ else
   base_name="${base_name%.*}"
   slug_key="$(stable_key "$base_name")"
 fi
-state_key="${branch_key}__${slug_key}"
+if [ "$review_mode" = "audit" ]; then
+  # stable_key collapses consecutive underscores to one; double-underscore guarantees zero collision with any arch slug
+  state_key="${branch_key}__audit__${slug_key}"
+  log_type="audit-plan"
+else
+  state_key="${branch_key}__${slug_key}"
+  log_type="design"
+fi
 
 mkdir -p .review
 out=".review/design-${state_key}.md"
@@ -225,31 +243,51 @@ else
 fi
 
 if [ "$GATES_LANG" = "zh" ]; then
-  verdict_rule="严格判级：仅架构边界断裂、资金/账务/库存不一致、权限绕过、接口契约破坏、死锁/竞态或不可回滚破坏性迁移可判「结论：阻塞」；代码风格、命名或细节优化一律标为「建议」且第一行仍输出「结论：通过」。若某跨函数调用链在摘要中未证实是否存在锁/事务冲突，须明确指出待核实假设。"
+  if [ "$review_mode" = "audit" ]; then
+    role_full="只读测试与验收方案审核官"
+    role_incr="只读测试与验收方案复审官"
+    doc_title="《专项审核/巡检方案单》"
+    verdict_rule="严格判级：仅核心逆向/异常状态流转漏测、角色权限/跨租户隔离负向验证缺失、资金/账务/库存缺少底层库表对账恒等式断言（仅看前端或接口 200 假绿）、并发/幂等边界漏测，或全站 UI 专项体检漏掉关键动态弹窗/抽屉/报错挤压/极限数据态可判「结论：阻塞」；一般用例补充、文案或排版微调一律标为「建议」且第一行仍输出「结论：通过」。"
+  else
+    role_full="只读架构审核官"
+    role_incr="只读架构复审官"
+    doc_title="《设计审核单》"
+    verdict_rule="严格判级：仅架构边界断裂、资金/账务/库存不一致、权限绕过、接口契约破坏、死锁/竞态或不可回滚破坏性迁移可判「结论：阻塞」；代码风格、命名或细节优化一律标为「建议」且第一行仍输出「结论：通过」。若某跨函数调用链在摘要中未证实是否存在锁/事务冲突，须明确指出待核实假设。"
+  fi
   if [ "$mode" = "incr" ]; then
-    prompt="你是只读架构复审官。当前为 ${repo_name} 设计方案（${slug_key}）第 $((rounds + 1))/${max_rounds} 轮增量复审，stdin 为审核单针对上轮阻断项的真实 unified diff。
+    prompt="你是${role_incr}。当前为 ${repo_name} ${doc_title}（${slug_key}）第 $((rounds + 1))/${max_rounds} 轮增量复审，stdin 为审核单针对上轮阻断项的真实 unified diff。
 上轮审核意见：
 ${prev_findings}
 项目要点：${rules}
 要求：禁止执行命令或读取仓库文件，不读 skill。仅核验上轮阻断项是否已闭合且本次修订未引入新矛盾，严禁对未改部分追加新阻塞。${verdict_rule}
 输出 ≤12 行，第一行必须严格为「结论：通过」或「结论：阻塞」，其后逐条列出核验结果。"
   else
-    prompt="你是只读架构审核官。审核 stdin 中 ${repo_name} 的《设计审核单》（${slug_key}）。
+    prompt="你是${role_full}。审核 stdin 中 ${repo_name} 的${doc_title}（${slug_key}）。
 项目要点：${rules}
-要求：所有必要代码现状已内联在 stdin，禁止执行命令或读取仓库文件，不读 skill。${verdict_rule}
+要求：所有必要上下文已内联在 stdin，禁止执行命令或读取仓库文件，不读 skill。${verdict_rule}
 输出 ≤15 行，第一行必须严格为「结论：通过」或「结论：阻塞」，其后逐条列出问题（标明阻断/建议）。"
   fi
 else
-  verdict_rule="Strict verdict: only broken architecture boundaries, money/ledger/inventory inconsistencies, auth bypasses, broken contracts, deadlocks/races, or irreversible migrations warrant 'VERDICT: BLOCK'; style/naming polish are suggestions and line 1 MUST be 'VERDICT: PASS'."
+  if [ "$review_mode" = "audit" ]; then
+    role_full="read-only QA & audit-plan reviewer"
+    role_incr="read-only QA & audit-plan re-reviewer"
+    doc_title="audit/inspection plan digest"
+    verdict_rule="Strict verdict: only missing reverse/error state transitions, missing negative RBAC/tenant-isolation tests, missing underlying DB/ledger invariant assertions for money/inventory (relying solely on HTTP 200 or UI), missing concurrency/idempotency edge cases, or missing critical dynamic modal/drawer/error/extreme-data states in full-site UI audits warrant 'VERDICT: BLOCK'; minor case additions or wording polish are suggestions and line 1 MUST be 'VERDICT: PASS'."
+  else
+    role_full="read-only architecture reviewer"
+    role_incr="read-only architecture re-reviewer"
+    doc_title="design digest"
+    verdict_rule="Strict verdict: only broken architecture boundaries, money/ledger/inventory inconsistencies, auth bypasses, broken contracts, deadlocks/races, or irreversible migrations warrant 'VERDICT: BLOCK'; style/naming polish are suggestions and line 1 MUST be 'VERDICT: PASS'."
+  fi
   if [ "$mode" = "incr" ]; then
-    prompt="You are a read-only architecture re-reviewer. Round $((rounds + 1))/${max_rounds} incremental review for ${repo_name} (${slug_key}); stdin is the unified diff of the design digest.
+    prompt="You are a ${role_incr}. Round $((rounds + 1))/${max_rounds} incremental review of the ${doc_title} for ${repo_name} (${slug_key}); stdin is the unified diff of the digest.
 Previous findings:
 ${prev_findings}
 Project rules: ${rules}
 Do not run commands, read repo files, or read skills. Verify only whether prior blockers are closed without new contradictions. ${verdict_rule}
 Output <=12 lines; line 1 MUST be strictly 'VERDICT: PASS' or 'VERDICT: BLOCK'."
   else
-    prompt="You are a read-only architecture reviewer. Review the design digest for ${repo_name} (${slug_key}) on stdin.
+    prompt="You are a ${role_full}. Review the ${doc_title} for ${repo_name} (${slug_key}) on stdin.
 Project rules: ${rules}
 Do not run commands, read repo files, or read skills. ${verdict_rule}
 Output <=15 lines; line 1 MUST be strictly 'VERDICT: PASS' or 'VERDICT: BLOCK', followed by findings (blocker/suggestion)."
@@ -285,8 +323,8 @@ fi
 # 只要实际发起了模型调用即累加轮次并记账，防止异常重试死循环
 printf '%s\n%s\n' "$next_round" "$digest_sha" > "$state_file"
 ts="$(date '+%Y-%m-%dT%H:%M:%S')"
-printf '%s | type=design | branch=%s | slug=%s | round=%s/%s | mode=%s | sha=%s | lines=%s | bytes=%s | effort=%s | exec=%s | verdict=%s\n' \
-  "$ts" "$branch" "$slug_key" "$next_round" "$max_rounds" "$mode" "${digest_sha:0:8}" "$send_lines" "$send_bytes" "$effort" "${executor:-FAILED}" "${verdict:-NONE}" \
+printf '%s | type=%s | branch=%s | slug=%s | round=%s/%s | mode=%s | sha=%s | lines=%s | bytes=%s | effort=%s | exec=%s | verdict=%s\n' \
+  "$ts" "$log_type" "$branch" "$slug_key" "$next_round" "$max_rounds" "$mode" "${digest_sha:0:8}" "$send_lines" "$send_bytes" "$effort" "${executor:-FAILED}" "${verdict:-NONE}" \
   >> "$usage_log"
 
 if [ -z "$executor" ]; then
