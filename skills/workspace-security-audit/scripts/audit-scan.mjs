@@ -31,6 +31,28 @@ export function resolveDefaultWorkspace(
   return fb;
 }
 
+export function resolveAuthorizedRoot(
+  workspaceOpt,
+  envValue = process.env.AUDIT_AUTHORIZED_WORKSPACE
+) {
+  if (typeof envValue === 'string' && envValue.trim()) {
+    const trimmed = envValue.trim();
+    if (!path.isAbsolute(trimmed)) {
+      throw new Error(`Invalid AUDIT_AUTHORIZED_WORKSPACE "${envValue}": must be a non-root absolute path`);
+    }
+    const resolved = path.resolve(trimmed);
+    if (resolved === path.parse(resolved).root) {
+      throw new Error('Invalid AUDIT_AUTHORIZED_WORKSPACE: refusing filesystem root');
+    }
+    return resolved;
+  }
+  const resolvedWs = path.resolve(workspaceOpt);
+  if (resolvedWs === path.parse(resolvedWs).root) {
+    throw new Error('Refusing to use filesystem root as --workspace');
+  }
+  return resolvedWs;
+}
+
 export const DEFAULT_WORKSPACE = resolveDefaultWorkspace();
 
 const PROJECT_MARKERS = [
@@ -918,11 +940,18 @@ async function main() {
     process.exit(0);
   }
 
+  const authorizedRoot = resolveAuthorizedRoot(opts.workspace);
+  // Enforce workspace containment before reading directory entries for auto-discovery
+  resolveAuthorizedRepoPath(opts.workspace, '.', authorizedRoot);
+
   const targetNames = opts.repos || discoverDefaultRepos(opts.workspace);
   if (targetNames.length === 0) {
-    throw new Error(`No repositories discovered under "${opts.workspace}"; pass --repos <r1,r2,...> or set AUDIT_DEFAULT_REPOS`);
+    console.error(
+      `[audit-scan] incomplete coverage: no repositories discovered under "${opts.workspace}"; pass --repos <r1,r2,...> or set AUDIT_DEFAULT_REPOS`
+    );
+    process.exit(3);
   }
-  const repoPaths = targetNames.map((r) => resolveAuthorizedRepoPath(opts.workspace, r));
+  const repoPaths = targetNames.map((r) => resolveAuthorizedRepoPath(opts.workspace, r, authorizedRoot));
 
   const results = [];
   for (const rp of repoPaths) {

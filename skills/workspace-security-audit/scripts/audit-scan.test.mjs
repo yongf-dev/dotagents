@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import {
   extractNpmPackagesFromLockfile,
   resolveAuthorizedRepoPath,
+  resolveAuthorizedRoot,
   resolveDefaultWorkspace,
   discoverDefaultRepos,
   scanFileContent,
@@ -368,5 +370,46 @@ test('discoverDefaultRepos supports env override, single-repo root, and multi-re
   } finally {
     fs.rmSync(singleRoot, { recursive: true, force: true });
     fs.rmSync(multiRoot, { recursive: true, force: true });
+  }
+});
+
+test('resolveAuthorizedRoot pins env when set, allows explicit --workspace otherwise, and rejects root/relative env', () => {
+  assert.equal(resolveAuthorizedRoot('/tmp/other-ws', ''), '/tmp/other-ws');
+  assert.equal(resolveAuthorizedRoot('/tmp/other-ws', '/tmp/locked-root'), '/tmp/locked-root');
+  assert.throws(() => resolveAuthorizedRoot('/tmp/other-ws', 'relative/root'), /Invalid AUDIT_AUTHORIZED_WORKSPACE/);
+  assert.throws(() => resolveAuthorizedRoot('/tmp/other-ws', '/'), /refusing filesystem root/);
+  assert.throws(() => resolveAuthorizedRoot('/', ''), /Refusing to use filesystem root/);
+});
+
+test('CLI exits 3 on empty workspace auto-discovery and supports explicit --workspace outside cwd when env unset', () => {
+  const emptyWs = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-empty-ws-'));
+  const validWs = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-valid-ws-'));
+  const scriptPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'audit-scan.mjs');
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.AUDIT_AUTHORIZED_WORKSPACE;
+  delete cleanEnv.AUDIT_DEFAULT_REPOS;
+  try {
+    let exitCode = 0;
+    try {
+      execFileSync(process.execPath, [scriptPath, '--workspace', emptyWs, '--offline'], {
+        env: cleanEnv,
+        stdio: 'pipe',
+      });
+    } catch (err) {
+      exitCode = err.status;
+    }
+    assert.equal(exitCode, 3);
+
+    fs.writeFileSync(path.join(validWs, 'package.json'), '{"name":"clean-app"}');
+    const out = execFileSync(process.execPath, [scriptPath, '--workspace', validWs, '--offline', '--json'], {
+      env: cleanEnv,
+      encoding: 'utf8',
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.results.length, 1);
+    assert.equal(parsed.results[0].exists, true);
+  } finally {
+    fs.rmSync(emptyWs, { recursive: true, force: true });
+    fs.rmSync(validWs, { recursive: true, force: true });
   }
 });
