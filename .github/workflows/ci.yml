@@ -17,12 +17,14 @@ jobs:
             hooks/post-commit hooks/_forward_local hooks/optional/codegraph-prompt-filter.sh \
             templates/workflow/scripts/workflow/*.sh tests/test_*.sh
           node --check skills/ui-layout-audit/scripts/audit_layout.mjs
+          node --check skills/workspace-security-audit/scripts/audit-scan.mjs
           ./install.sh --dry-run
           python3 scripts/skill-archive.py --skills-dir /tmp/nonexistent-skills
-      - name: Run all 5 workflow & hook test suites
+      - name: Run all workflow, hook & skill test suites
         run: |
           bash tests/test_workflow_gates.sh
           bash tests/test_post_commit_hook.sh
           bash tests/test_task_worktree.sh
           bash tests/test_record_metrics.sh
           bash tests/test_gen_dependabot.sh
+          node --test skills/workspace-security-audit/scripts/audit-scan.test.mjs

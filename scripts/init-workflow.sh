@@ -113,6 +113,8 @@ if [ ! -f .workflow/pr-checks.conf ]; then
   cat > .workflow/pr-checks.conf <<'EOF'
 # Path-triggered PR body checks (4 TAB-separated columns):
 # path_regex	checkbox_label	skip_tag_prefix	hint
+# Example (uncomment and tailor to your repo paths; matches the default PR template):
+# ^(server|web)/src/	Core business-flow/UI smoke passed	Smoke test skipped	Core API or UI flow changed
 EOF
   echo "✓ $(msg "Created .workflow/pr-checks.conf" "生成 .workflow/pr-checks.conf")"
 fi
@@ -365,7 +367,7 @@ link_post_commit_hook
 # 5. Fail-closed Makefile skeleton (never overwrites existing Makefile)
 if [ ! -f Makefile ]; then
   cat > Makefile <<'EOF'
-.PHONY: hooks verify verify-full risk review
+.PHONY: hooks verify verify-full smoke risk review
 
 hooks:
 	git config core.hooksPath .githooks
@@ -376,13 +378,17 @@ verify:
 
 verify-full: verify
 
+smoke:
+	@echo "ℹ️ Configure 'make smoke' in Makefile (API business-flow + DB invariant assertions / lightweight Playwright smoke)." >&2
+	@exit 1
+
 risk:
 	@scripts/workflow/risk.sh
 
 review:
 	@scripts/workflow/review.sh
 EOF
-  echo "✓ $(msg "Created fail-closed Makefile skeleton (replace 'verify' with your lint/test commands)" "生成 fail-closed Makefile 骨架（请将 verify 替换为本仓真实校验命令）")"
+  echo "✓ $(msg "Created fail-closed Makefile skeleton (replace 'verify' / 'smoke' with your real commands)" "生成 fail-closed Makefile 骨架（请将 verify / smoke 替换为本仓真实校验命令）")"
 fi
 
-echo "✅ $(msg "Initialization complete: customize .workflow/risk-paths.txt, Makefile 'verify', and protect /.github/workflows/ via CODEOWNERS." "初始化完成：请补充 .workflow/risk-paths.txt 与 Makefile verify 目标，并建议通过 CODEOWNERS 保护 /.github/workflows/。")"
+echo "✅ $(msg "Initialization complete: customize .workflow/risk-paths.txt, .workflow/pr-checks.conf, Makefile 'verify' / 'smoke', and protect /.github/workflows/ via CODEOWNERS." "初始化完成：请补充 .workflow/risk-paths.txt、.workflow/pr-checks.conf 与 Makefile verify / smoke 目标，并建议通过 CODEOWNERS 保护 /.github/workflows/。")"

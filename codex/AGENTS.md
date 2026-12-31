@@ -8,15 +8,15 @@ Codex serves primarily as the **heterogeneous architecture reviewer, read-only d
 
 ## 2. Read-Only Heterogeneous Review Protocol
 
-- **Read-Only Audit** (`-s read-only` or review prompt): Check the design digest or `git diff` against API/schema contracts, state/null boundaries, auth/money/inventory invariants, concurrency/idempotency, and test coverage.
+- **Read-Only Audit** (`-s read-only` or review prompt): Check the design digest, audit plan (`--mode audit`), or `git diff` against API/schema contracts, state/null boundaries, auth/money/inventory invariants, concurrency/idempotency, and test coverage.
 - **Zero-Command Inline Mode**: When the caller prompt states *"Do not run commands or read repo files"*, complete the review in a single pure-reasoning turn with zero shell calls; otherwise run targeted read-only commands only when needed to verify missing context.
 - **Strict Verdict Output**: Line 1 MUST be strictly `VERDICT: PASS` or `VERDICT: BLOCK` (or `结论：通过` / `结论：阻塞` when prompted in Chinese), followed by findings (`file:line` + reason, labeled blocker vs. suggestion) and verified/unverified regression surface.
 
 ## 3. Verification, Gates & Shared Memory
 
 <!-- CORE:BEGIN managed by core.md via scripts/sync-core.sh; do not edit inline -->
-- **Evidence-Based Verification**: Before declaring any task complete, inspect the actual `git diff` and targeted test/build output. When a repository provides `make verify`, its exit status is the completion criterion. Do not paste raw multi-hundred-line logs into chat—keep concise evidence summaries.
-- **Machine Gates First**: When a repository provides `make risk`, `make review`, and `.githooks/pre-push`, let those scripts decide risk level and review routing rather than guessing by file count. Never bypass local hooks or CI checks with `--no-verify`. When upgrading shared `scripts/workflow/*.sh` gates, edit the single source of truth in `dotagents/templates/workflow/` and propagate via `scripts/init-workflow.sh <repo> --sync`.
+- **Evidence-Based Verification**: Before declaring any task complete, inspect the actual `git diff` and targeted test/build output. When a repository provides `make verify`, its exit status is the completion criterion. Do not paste raw multi-hundred-line logs into chat—keep concise evidence summaries. When a repository provides scripted business-flow smoke tests (`make smoke` / `make e2e-p0`), run and cite them whenever touching covered UI pages or high-risk business flows; when adding or modifying money, ledger, inventory, or auth flows, add repeatable API/Playwright assertions (including underlying DB/ledger invariant checks on an isolated test DB—never pollute dev/prod).
+- **Machine Gates First**: When a repository provides `make risk`, `make review`, and `.githooks/pre-push`, let those scripts decide risk level and review routing rather than guessing by file count. Never bypass local hooks or CI checks with `--no-verify`. When upgrading shared `scripts/workflow/*.sh` gates, edit the single source of truth in `dotagents/templates/workflow/`, validate `make review` on one representative pilot repo first to close common blockers, and then propagate in parallel via `scripts/init-workflow.sh <repo> --sync`.
 - **Git Authorization Tiers**:
   - Pre-authorized: local `git commit` inside an isolated task branch or `git worktree`.
   - Requires explicit per-turn user authorization: `git push` (including force-push), `git merge`, creating PRs, committing directly on `master`/`main`, or any destructive command.

@@ -421,6 +421,43 @@ rc_execforge=$?
 set -e
 assert_eq "空白/非法审核执行方不可绕过缓存（真实调用返回 5）" "5" "$rc_execforge"
 
+# 3.10 --mode 参数校验（缺参/非法值/flag 吞参拦截）与 --mode audit 专项审核模式（双语提示词切换、缓存隔离、二轮增量与台账类型）
+rm -rf .review "$STATE_DIR"/*
+printf '# Audit Plan\n- Cover happy path checkout and static list page\n' > "$DIGEST_DIR/audit_plan.md"
+set +e
+scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --mode >/dev/null 2>&1; rc_mode_noarg=$?
+scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --mode unknown >/dev/null 2>&1; rc_mode_bad=$?
+scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug >/dev/null 2>&1; rc_slug_noarg=$?
+scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug --mode audit >/dev/null 2>&1; rc_slug_flag=$?
+set -e
+assert_eq "--mode 缺参数返回 1" "1" "$rc_mode_noarg"
+assert_eq "--mode 非法值返回 1" "1" "$rc_mode_bad"
+assert_eq "--slug 缺参数返回 1" "1" "$rc_slug_noarg"
+assert_eq "--slug 后跟 flag 不误吞（返回 1）" "1" "$rc_slug_flag"
+
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_MODE="pass" \
+  scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug sameplan >/dev/null 2>&1
+set +e
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_MODE="block" \
+  scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug sameplan --mode audit >/dev/null 2>&1
+rc_audit_r1=$?
+set -e
+assert_eq "同文件切换 --mode audit 独立计费不串用 arch 通过缓存（返回 5）" "5" "$rc_audit_r1"
+assert_contains "--mode audit 首轮切换测试与验收方案审核官提示词" "只读测试与验收方案审核官" "$(tail -n 1 "$STATE_DIR/codex_calls.log")"
+assert_contains "--mode audit 写入 type=audit-plan 台账" "type=audit-plan" "$(tail -n 1 .review/usage.log)"
+
+printf '# Audit Plan\n- Add reverse transitions, IDOR negative tests, DB ledger invariants, and dynamic modal stress states\n' > "$DIGEST_DIR/audit_plan.md"
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_MODE="pass" \
+  scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug sameplan --mode audit >/dev/null 2>&1
+assert_contains "--mode audit 二轮增量复审保留 audit 类型提示词" "只读测试与验收方案复审官" "$(tail -n 1 "$STATE_DIR/codex_calls.log")"
+
+set +e
+PATH="$FAKE_BIN:$PATH" MOCK_CODEX_MODE="block" \
+  scripts/workflow/design-review.sh "$DIGEST_DIR/audit_plan.md" --slug audit-sameplan --mode arch >/dev/null 2>&1
+rc_arch_prefix=$?
+set -e
+assert_eq "arch 模式 --slug audit-sameplan 不与 audit 模式 sameplan 碰撞（返回 5）" "5" "$rc_arch_prefix"
+
 # ============================================================================
 echo "=== Suite 4: review.sh 风险感知强度分级、Claude 模型锁定、增量降档与 3 轮熔断 ==="
 
@@ -662,6 +699,14 @@ echo "a = 2" > src/index.ts
 git add src/index.ts && git commit -m "feat: small change on main repo" >/dev/null
 main_risk="$(env -u GATES_LANG scripts/workflow/risk.sh --head HEAD)"
 assert_eq "risk.sh auto-detects origin/main baseline without config" "low" "${main_risk%%$'\n'*}"
+
+SYM_TMP="$TMP_DIR/sym_remote_master"
+mkdir -p "$SYM_TMP"
+git -C "$SYM_TMP" init -q -b main
+git -C "$SYM_TMP" -c user.name=test -c user.email=test@example.com commit --allow-empty -q -m "init"
+git -C "$SYM_TMP" update-ref refs/remotes/origin/master HEAD
+resolved_remote_master="$(cd "$SYM_TMP" && unset DEFAULT_BRANCH && . "$REPO_ROOT/templates/workflow/scripts/workflow/lib.sh" && printf '%s' "$DEFAULT_BRANCH")"
+assert_eq "Remote-only origin/master beats local-only main in resolve_default_branch" "master" "$resolved_remote_master"
 
 # 6.3 Simulate pr-checklist.yml BASE_REF anti-tamper extraction against an adversarial PR branch
 git checkout -qb feat/tamper-gates origin/main

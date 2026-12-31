@@ -81,7 +81,7 @@ elif remote_has_branch "$DEFAULT_BRANCH"; then
     export BASE_REF="$remote/$DEFAULT_BRANCH"
   else
     git fetch --quiet "$remote_url" "$DEFAULT_BRANCH" || {
-      echo "❌ $(msg "pre-push: failed to fetch ${DEFAULT_BRANCH} from push URL '${remote_url}'" "pre-push：无法从实际推送地址 ${remote_url} 获取 ${DEFAULT_BRANCH} 基线")" >&2
+      echo "❌ $(msg "pre-push: failed to fetch ${DEFAULT_BRANCH} from push URL of remote '${remote}'" "pre-push：无法从远端 ${remote} 的实际推送地址获取 ${DEFAULT_BRANCH} 基线")" >&2
       exit 1
     }
     export BASE_REF="$(git rev-parse FETCH_HEAD)"

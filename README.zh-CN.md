@@ -56,7 +56,7 @@ flowchart TD
 
     subgraph P4["4. 双层共享记忆与开箱即用技能"]
         MEM["~/.ai-memory/MEMORY.md + ./.ai-memory.md"] <-->|"hooks/_forward_local + 20 分钟 post-commit 提醒"| FIN
-        UI["内置技能: ui-layout-audit (零依赖 Chrome CDP) & dispatch-templates"] -.-> WT
+        UI["5 款内置技能: 六层架构评审 / 资金内控 / 零依赖安全扫描 / UI 布局 / 派单"] -.-> WT
     end
 ```
 
@@ -166,7 +166,8 @@ python3 scripts/skill-archive.py --cli all --apply  # 移入 skills-archive/ 释
 
 ### 支柱 2 · 省额度防伪机器门禁
 - **`design-review.sh` & `review.sh`**：
-  - 体积硬门槛（设计单 `≤120 行 / 6KB`，代码 diff `≤2000 行`）；
+  - 体积硬门槛（设计/专项体检单 `≤120 行 / 6KB`，代码 diff `≤2000 行`）；
+  - `design-review.sh --mode audit` 支持专项功能/高危上线/全站 UI 体检方案查漏（独立 `audit-plan` 缓存与台账），先堵漏测盲区再开跑；
   - 首轮仅在命中 `.workflow/risk-paths.txt` 时自动升为 `effort=medium`，普通多文件与第 2+ 轮增量复审均保持 `effort=low`；
   - 未改重跑 0 调用拦截（`exit 1`）、原子目录互斥锁（`.review/.lock-*`）、硬熔断上限（设计 2 轮 / 代码 3 轮，`exit 6` 交人裁决）、`.review/usage.log` 完整台账。
 - **`pre-push.sh` & 基线提取防自改的 `pr-checklist.yml`**：
@@ -181,7 +182,10 @@ python3 scripts/skill-archive.py --cli all --apply  # 移入 skills-archive/ 释
   - `task-start.sh` 自动建立 `../<repo>-wt/<type>-<name>` 隔离目录并带防覆盖保护；
   - `task-finish.sh` 拒绝盲跑 `--delete-branch` 或 `-D`，严格核验 **7 项安全前提**（PR 已 `MERGED`、目标主干一致、worktree 干净、本地/远端 SHA 与 PR HEAD 一致、无下游依赖 PR、主仓干净可快进），再用 `--force-with-lease` 原子删远端分支。
 - **D10 研发效能 CSV 台账（`record-metrics.sh`）**：合并收尾时通过 `fcntl.flock` 幂等记录风险级、审核执行方、审核轮数、真实首提 CI 通过率（核查首个 commit 的 check-runs）与返工提交数到 `.workflow/metrics.csv`，并支持 `--defects <n>` 事后原地回填线上缺陷数。
-- **内置 2 款零耦合王牌技能**：
+- **内置 5 款生产级零耦合技能**：
+  - **`skills/layered-arch-review`**：自顶向下**六层架构与腐化评审**（`L1` 业务边界 → `L6` 工程基座）。先钉死设计不变量再查源码实证，默认自动逐层推进、仅遇业务拍板项才暂停，支持有条件回溯、防过度重构红线 + 死代码反证、异构终审与「先独立成轮输出完整报告，下轮再交互拍板」硬门禁。
+  - **`skills/financial-control-audit`**：面向 POS / PMS / 计费 / ERP 的**财务与资金内控红队审计**。覆盖 7 大通用资金攻击面（旁路漏审批、拆单绕阈、钱箱交班作弊、非现金权益漏财、逆向账务与报损、黑名单单方放行、前后端审批闭环断裂）与 6 条横向必检线（自批、凭据重放、跨租户 IDOR、并发绕阈、重复退款幂等、账实恒等式），独立输出分级报告后逐项交互拍板并走 TDD 修复闭环。
+  - **`skills/workspace-security-audit`**：**零外部依赖**防御性白盒安全扫描器（`scripts/audit-scan.mjs`，仅用 Node 18+ 内置模块，含 12 组单测）+ 在线威胁情报预检流程。内置 **Fail-Closed 退出码（`0/1/2/3`）**、OSV 公有源白名单（防内网包名泄露）、单仓/多仓自动发现，以及 AES-GCM `authTagLength`、JWT 算法钉死、Docker/Nginx/SQL/SSRF 等确定性静态规则。
   - **`skills/ui-layout-audit`**：**零外部依赖**真实浏览器多视口布局审计工具（基于 Node 22+ 原生 WebSocket 直连 macOS / Linux 本地 Chrome 或 Chromium CDP，免装 Playwright/Puppeteer）。一次扫描 `1440x900`、`1024x768`、`768x1024`、`390x844` 四个视口的 **7 类渲染硬伤**：单行按钮/表头折行、Canvas 实测输入框文字截断、祖先容器裁剪、元素包围盒重叠遮挡、弹窗底部掉出首屏、**表格列宽分摊畸形（`col_width_skew`）**及移动端触控热区过小。
   - **`skills/dispatch-templates`**：跨 CLI / 子 Agent 标准化「五要素」派单简报模板（`/feature`、`/bugfix`、`/high-risk-change`），锁死可写文件白名单与 `≤15 行` 证据回报上限。
 
